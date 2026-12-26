@@ -20,12 +20,16 @@
  */
 #include "cJSON.h"
 #include "hunmin_internal.h"
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct hm_wordset {
+    int refs; /* atomic refcount: ctx/layer/request views share immutable sets */
     uint64_t *slot;
     size_t cap; /* power of two, 0 before the first word */
     size_t n;
@@ -146,14 +150,37 @@ int hm_wordset_has(const hm_wordset *w, const char *word) {
 }
 
 hm_wordset *hm_wordset_new(void) {
-    return calloc(1, sizeof(hm_wordset));
+    hm_wordset *w = calloc(1, sizeof(hm_wordset));
+    if (w) w->refs = 1;
+    return w;
+}
+
+static int wordset_ref_inc(hm_wordset *w) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return (int)_InterlockedIncrement((volatile long *)&w->refs);
+#else
+    return __atomic_add_fetch(&w->refs, 1, __ATOMIC_RELAXED);
+#endif
+}
+static int wordset_ref_dec(hm_wordset *w) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return (int)_InterlockedDecrement((volatile long *)&w->refs);
+#else
+    return __atomic_sub_fetch(&w->refs, 1, __ATOMIC_ACQ_REL);
+#endif
+}
+
+void hm_wordset_retain(hm_wordset *w) {
+    if (w) (void)wordset_ref_inc(w);
 }
 
 void hm_wordset_free(hm_wordset *w) {
     if (!w) return;
+    if (wordset_ref_dec(w) > 0) return;
     for (size_t i = 0; i < w->nlist; i++) free(w->list[i]);
     free(w->list);
     free(w->slot);
+    if (w->parent) hm_wordset_free((hm_wordset *)w->parent);
     free(w);
 }
 
@@ -325,6 +352,7 @@ int hm_wordset_load_shipped(hm_wordset *w, const hunmin_ctx *ctx) {
     if (!w) return 0;
     hm_wordset *shared = hm_wordset_shared((hunmin_ctx *)ctx);
     if (shared) {
+        hm_wordset_retain(shared);
         w->parent = shared;
         w->loaded = 1;
         w->user_overlay = 1;

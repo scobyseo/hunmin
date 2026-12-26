@@ -251,6 +251,7 @@
   "max_splits": 8,
   "max_suffix_keys": 12,
   "max_candidates": 2,
-  "suppress_when_whole_recognized": true
+  "min_typed_keys": 3,
+  "deferred_max_splits_per_call": 4
  }
 }

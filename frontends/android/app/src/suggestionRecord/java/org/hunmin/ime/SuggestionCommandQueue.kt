@@ -82,6 +82,20 @@ internal class SuggestionCommandQueue(
         return h
     }
 
+    fun replaceShownRoundAtV2(
+        handle: RoundHandle, newInputs: List<SuggestionInput>, on: Int, eventUs: ULong,
+    ): Boolean {
+        if (!localEnabled) return false
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            if (handleUsable(handle, epoch)) {
+                if (!writer.replaceShownRoundAtV2(handle, newInputs, on, eventUs))
+                    failedCommands++
+            } else failedCommands++
+        }))
+        return true
+    }
+
     private fun handleUsable(h: RoundHandle, epoch: ULong): Boolean {
         if (h.failed || h.epoch != epoch) {
             failedCommands++

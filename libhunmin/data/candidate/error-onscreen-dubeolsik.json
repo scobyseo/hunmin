@@ -4,7 +4,7 @@
  "identity": {
   "surface": "onscreen",
   "layout": "dubeolsik",
-  "model_version": "candidate/2",
+  "model_version": "candidate/3",
   "threshold": 1.0,
   "normaliser": 1.0
  },

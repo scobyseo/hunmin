@@ -102,6 +102,7 @@ class Engine:
             "hunmin_buffered_preedit_language": ([cv], ctypes.c_int),
             "hunmin_buffered_preedit_process_key": ([cv, ctypes.c_uint32,
                                                        ctypes.c_uint32, cv], ctypes.c_int),
+            "hunmin_buffered_preedit_reset": ([cv], None),
             "hunmin_buffered_preedit_candidate_refresh": ([cv], ctypes.c_int),
             "hunmin_buffered_preedit_candidate_count": ([cv], ctypes.c_int),
             "hunmin_buffered_preedit_candidate_text": ([cv, ctypes.c_int], cp),
@@ -109,6 +110,19 @@ class Engine:
             "hunmin_buffered_preedit_candidate_language": ([cv, ctypes.c_int], cp),
             "hunmin_buffered_preedit_candidate_feature": ([cv, ctypes.c_int, cp],
                                                            ctypes.c_double),
+            "hunmin_buffered_preedit_candidate_language": ([cv, ctypes.c_int], cp),
+            "hunmin_buffered_preedit_candidate_mixed_pending": ([cv], ctypes.c_int),
+            "hunmin_buffered_preedit_candidate_mixed_request_new": (
+                [cv, ctypes.POINTER(cv)], ctypes.c_int),
+            "hunmin_buffered_preedit_candidate_mixed_request_compute": (
+                [cv, ctypes.c_int], ctypes.c_int),
+            "hunmin_buffered_preedit_candidate_mixed_prepare_publish": (
+                [cv, cv, ctypes.POINTER(cv)], ctypes.c_int),
+            "hunmin_buffered_preedit_candidate_mixed_commit_publish": (
+                [cv, cv], ctypes.c_uint64),
+            "hunmin_buffered_preedit_candidate_mixed_request_release": ([cv], None),
+            "hunmin_buffered_preedit_candidate_list_generation": (
+                [cv], ctypes.c_uint64),
             "hunmin_text_precompose": ([cp, cp, ctypes.c_size_t], ctypes.c_int),
         }
         for name, (args, res) in sigs.items():
@@ -156,6 +170,33 @@ def type_events(eng, l, events):
         eng.lib.hunmin_buffered_preedit_process_key(l, base, shift, None)
 
 
+def pump_mixed(eng, l, per_call=64):
+    """Drive the deferred mixed pass through owner prepare/commit."""
+    if not eng.lib.hunmin_buffered_preedit_candidate_mixed_pending(l):
+        return False
+    req = ctypes.c_void_p()
+    if not eng.lib.hunmin_buffered_preedit_candidate_mixed_request_new(
+            l, ctypes.byref(req)) or not req:
+        return False
+    committed = False
+    try:
+        rc = 1
+        for _ in range(128):
+            rc = eng.lib.hunmin_buffered_preedit_candidate_mixed_request_compute(
+                req, per_call)
+            if rc != 1:
+                break
+        if rc == 2:
+            staged = ctypes.c_void_p()
+            if eng.lib.hunmin_buffered_preedit_candidate_mixed_prepare_publish(
+                    l, req, ctypes.byref(staged)) and staged:
+                committed = eng.lib.hunmin_buffered_preedit_candidate_mixed_commit_publish(
+                    l, staged) != 0
+    finally:
+        eng.lib.hunmin_buffered_preedit_candidate_mixed_request_release(req)
+    return committed
+
+
 def percentile(nearest_rank_list, pct):
     if not nearest_rank_list:
         raise ValueError("percentile needs at least one sample")
@@ -180,6 +221,7 @@ def fixed_cases(eng, data_dir):
             try:
                 type_events(eng, l, [(ord(c), 0) for c in keys])
                 eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
+                pump_mixed(eng, l)
                 cs = eng.candidates(l)
                 idx = next((k for k, (t, _s) in enumerate(cs) if t == want), -1)
                 rows.append({
@@ -217,7 +259,8 @@ def stage_measure_root(data_dir, tmp, source, max_splits, max_suffix_keys):
         "max_splits": max_splits,
         "max_suffix_keys": max_suffix_keys,
         "max_candidates": 2,
-        "suppress_when_whole_recognized": False,
+        "min_typed_keys": 3,
+        "deferred_max_splits_per_call": 4,
     }
     rules_path.write_text(json.dumps(rules, ensure_ascii=False, indent=1) + "\n",
                           encoding="utf-8", newline="\n")
@@ -242,27 +285,43 @@ def stage_measure_root(data_dir, tmp, source, max_splits, max_suffix_keys):
     return root, keys, user_path if user_words else None
 
 
+def _prepare_layer(eng, data_dir, layout, keys, user_path):
+    ctx = eng.ctx(data_dir)
+    l = eng.layer(ctx, layout)
+    if user_path is not None:
+        if not eng.lib.hunmin_buffered_preedit_load_user_words(
+                l, str(user_path).encode()):
+            raise SystemExit("user words did not load")
+    type_events(eng, l, [(ord(c), 0) for c in keys])
+    return ctx, l
+
+
 def latency_scenario(eng, data_dir, name, layout, keys, source, max_splits,
                      max_suffix_keys, user_path, exe_root, iterations):
-    ctx = eng.ctx(data_dir)
+    # Validate the staged scenario produces a mixed candidate, then time the
+    # synchronous key path (refresh must never evaluate the mixed split).
+    ctx, l = _prepare_layer(eng, data_dir, layout, keys, user_path)
     try:
-        l = eng.layer(ctx, layout)
-        if user_path is not None:
-            if not eng.lib.hunmin_buffered_preedit_load_user_words(
-                    l, str(user_path).encode()):
-                raise SystemExit(f"{name}: user words did not load")
-        type_events(eng, l, [(ord(c), 0) for c in keys])
-        n = eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
+        eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
+        pump_mixed(eng, l)
         cs = eng.candidates(l)
         mixed = [t for t, s in cs if s == "mixed"]
         if not mixed:
-            raise SystemExit(f"{name}: no mixed candidate (refresh={n}, list={cs})")
+            raise SystemExit(f"{name}: no mixed candidate (list={cs})")
+        eng.lib.hunmin_buffered_preedit_reset(l)
+        if eng.lib.hunmin_buffered_preedit_language(l) == 0:
+            eng.lib.hunmin_buffered_preedit_toggle_language(l, None)
+        type_events(eng, l, [(ord(c), 0) for c in keys])
         times = []
+        pending_seen = 0
         for _ in range(iterations):
             t0 = time.perf_counter_ns()
             eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
             t1 = time.perf_counter_ns()
             times.append((t1 - t0) / 1e6)
+            pending_seen += 1 if eng.lib.hunmin_buffered_preedit_candidate_mixed_pending(l) else 0
+        if pending_seen == 0:
+            raise SystemExit(f"{name}: refresh never created a pending snapshot")
         eng.lib.hunmin_buffered_preedit_free(l)
     finally:
         eng.lib.hunmin_ctx_free(ctx)
@@ -276,6 +335,7 @@ def latency_scenario(eng, data_dir, name, layout, keys, source, max_splits,
         "n_keys": len(keys), "max_splits": max_splits,
         "max_suffix_keys": max_suffix_keys, "iterations": iterations,
         "mixed_examples": mixed[:2],
+        "key_path": "process_key+candidate_refresh; deferred mixed not evaluated",
         "latency_ms": {"p50": round(p50, 6), "p90": round(p90, 6),
                        "p95": round(p95, 6), "p99": round(p99, 6),
                        "max": round(mx, 6)},
@@ -309,6 +369,7 @@ def latency_workloads(eng, data_dir, iterations):
         "name": "committed_initial_n64", "layout": "sin3-p2-basic",
         "stem_source": "real-data", "n_keys": 64, "max_splits": 8,
         "max_suffix_keys": 12, "iterations": iterations, "mixed_examples": [],
+        "key_path": "process_key+candidate_refresh; deferred mixed not evaluated",
         "latency_ms": {"p50": round(p50, 6),
                        "p95": round(p95, 6), "max": round(mx, 6)},
         "targets_ms": TARGETS_MS,
@@ -325,6 +386,81 @@ def latency_workloads(eng, data_dir, iterations):
                     eng, root, f"staged_{cfg}_{source}", "zz-hangul-measure",
                     keys, source, max_splits, max_suffix, user_path, root,
                     iterations))
+    return results
+
+
+def deferred_workloads(eng, data_dir, iterations):
+    """Off-key-path measurement: one compute call, cumulative compute, and
+    owner prepare+commit with FE25 disabled (no writer). Reported separately
+    from key-refresh latency and lat semantics."""
+    results = []
+    configs = [("initial", 8, 12), ("hard", 32, 32)]
+    for cfg, max_splits, max_suffix in configs:
+        for source in SOURCE_KINDS:
+            with tempfile.TemporaryDirectory(prefix="hunmin-mixed-deferred-") as td:
+                root, keys, user_path = stage_measure_root(
+                    data_dir, td, source, max_splits, max_suffix)
+                ctx, l = _prepare_layer(eng, root, "zz-hangul-measure", keys, user_path)
+                try:
+                    eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
+                    one_call_ms = []
+                    full_ms = []
+                    publish_ms = []
+                    for _ in range(max(1, iterations // 10)):
+                        eng.lib.hunmin_buffered_preedit_reset(l)
+                        if eng.lib.hunmin_buffered_preedit_language(l) == 0:
+                            eng.lib.hunmin_buffered_preedit_toggle_language(l, None)
+                        type_events(eng, l, [(ord(c), 0) for c in keys])
+                        eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
+                        req = ctypes.c_void_p()
+                        if not eng.lib.hunmin_buffered_preedit_candidate_mixed_request_new(
+                                l, ctypes.byref(req)) or not req:
+                            raise SystemExit(f"deferred {cfg}/{source}: no request")
+                        try:
+                            t0 = time.perf_counter_ns()
+                            rc = eng.lib.hunmin_buffered_preedit_candidate_mixed_request_compute(
+                                req, 4)
+                            t1 = time.perf_counter_ns()
+                            one_call_ms.append((t1 - t0) / 1e6)
+                            calls = 1
+                            while rc == 1 and calls < 64:
+                                rc = eng.lib.hunmin_buffered_preedit_candidate_mixed_request_compute(
+                                    req, 4)
+                                calls += 1
+                            t2 = time.perf_counter_ns()
+                            full_ms.append((t2 - t0) / 1e6)
+                            if rc == 2:
+                                staged = ctypes.c_void_p()
+                                t3 = time.perf_counter_ns()
+                                ok = eng.lib.hunmin_buffered_preedit_candidate_mixed_prepare_publish(
+                                    l, req, ctypes.byref(staged))
+                                if ok and staged:
+                                    eng.lib.hunmin_buffered_preedit_candidate_mixed_commit_publish(
+                                        l, staged)
+                                t4 = time.perf_counter_ns()
+                                if ok:
+                                    publish_ms.append((t4 - t3) / 1e6)
+                        finally:
+                            eng.lib.hunmin_buffered_preedit_candidate_mixed_request_release(req)
+                    def stats(xs):
+                        return {"n": len(xs),
+                                "p50": round(percentile(xs, 50), 6),
+                                "p95": round(percentile(xs, 95), 6),
+                                "max": round(max(xs), 6)}
+                    results.append({
+                        "name": f"deferred_{cfg}_{source}",
+                        "layout": "zz-hangul-measure", "stem_source": source,
+                        "n_keys": len(keys), "max_splits": max_splits,
+                        "max_suffix_keys": max_suffix,
+                        "per_call_budget": 4,
+                        "one_call_ms": stats(one_call_ms),
+                        "cumulative_compute_ms": stats(full_ms),
+                        "prepare_precommit_commit_ms": stats(publish_ms) if publish_ms else None,
+                        "note": "off-key-path compute/prepare/commit with FE25 writer disabled; no worker-to-owner post measured here",
+                    })
+                finally:
+                    eng.lib.hunmin_buffered_preedit_free(l)
+                    eng.lib.hunmin_ctx_free(ctx)
     return results
 
 
@@ -399,6 +535,7 @@ def heldout_coverage(eng, data_dir, corpus, sim, layout="sin3-p2-basic"):
                 continue
             type_events(eng, l, ev + sev)
             eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
+            pump_mixed(eng, l)
             cs = eng.candidates(l)
             mixed = [t for t, s in cs if s == "mixed"]
             if mixed:
@@ -437,6 +574,15 @@ def main():
         "fixed_cases": fixed_cases(eng, args.data),
         "fixed_coverage": None,
         "worst_case_latency": latency_workloads(eng, args.data, args.iterations),
+        "deferred_workloads": deferred_workloads(eng, args.data, args.iterations),
+        "data_sizes": {
+            "candidate_files_bytes": sum(
+                p.stat().st_size for p in (pathlib.Path(args.data) / "candidate").iterdir()
+                if p.is_file()),
+            "recognize_latin_bytes": (pathlib.Path(args.data) / "candidate" /
+                                      "recognize-latin.bin").stat().st_size,
+            "en_us_bytes": (pathlib.Path(args.data) / "modes" / "en-US.json").stat().st_size,
+        },
     }
     fc = report["fixed_cases"]
     report["fixed_coverage"] = {

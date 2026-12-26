@@ -204,6 +204,7 @@ int hm_data_dirs(const hunmin_ctx *ctx, const char *const **out);
  * buffered_preedit.c, so this stays out of hunmin.h. */
 typedef struct hm_wordset hm_wordset;
 hm_wordset *hm_wordset_new(void);
+void hm_wordset_retain(hm_wordset *w);
 void hm_wordset_free(hm_wordset *w);
 /* 1 loaded, -1 absent (a normal state under B3's data gate), 0 a malformed
  * file -- a broken JSON list must not read as "no english words exist". */
@@ -240,6 +241,11 @@ typedef struct hm_recog_info {
     char parts[256];
 } hm_recog_info;
 int hangul_valid_for(const hunmin_buffered_preedit *l, const char *text);
+/* Pure layout replay slice for the deferred mixed worker (#339): replays the
+ * raw (base, shift) pair slice on a cloned immutable layout with no context,
+ * layer or lazy load. Caller frees the returned UTF-8 string (NULL alloc fail). */
+char *hm_ic_replay_layout_slice(const hm_layout *L, const uint32_t *pairs,
+                                size_t start, size_t count);
 int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading, hm_recog_info *out);
 int hm_recog_korean(const hunmin_buffered_preedit *l, const char *reading, hm_recog_info *out);
 int hm_recognition_load(hunmin_ctx *ctx);
@@ -359,6 +365,7 @@ void hm_cand_set_provider_detach(hunmin_buffered_preedit *l,
                                  void (*cb)(void *, hunmin_buffered_preedit *),
                                  void *user);
 void hm_cand_clear_list(hunmin_buffered_preedit *l);
+void hm_cand_on_user_words_changed(hunmin_buffered_preedit *l);
 bool hm_cand_set_option(hunmin_buffered_preedit *l, const char *name, int value);
 bool hm_cand_get_option(const hunmin_buffered_preedit *l, const char *name, int *out);
 

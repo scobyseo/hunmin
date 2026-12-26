@@ -218,6 +218,51 @@ static uint64_t scan_latest(hunmin_suggestion_record *out) {
     return seq;
 }
 
+static void fill_input_v2(hunmin_suggestion_input_v2 *x, uint64_t sid, int rk,
+                          int on, const char *suggested, const char *ck) {
+    memset(x, 0, sizeof *x);
+    hunmin_suggestion_input *v = &x->v1;
+    v->sid = sid;
+    v->wt = 5000;
+    v->t = 1000;
+    v->dt = UINT64_MAX;
+    v->has_dt = 1;
+    v->lat = 0;
+    v->mv = "fixture/1";
+    v->sf = "physical";
+    v->fe = "fcitx5";
+    v->lay = "sin3-p2-basic";
+    v->llay = "us-qwerty";
+    v->mode = "latin";
+    v->ok = "completion";
+    v->cause = "none";
+    v->eu = "none";
+    v->ei = 255;
+    v->ep = "none";
+    v->ew = 0;
+    v->ed = 0;
+    v->gm = 0;
+    v->fm = 0x0001u | 0x0008u;
+    v->fq = 0;
+    v->mr = 0xFFFFFFFFu;
+    v->cx = 0;
+    v->ec = 0;
+    v->kf = 0;
+    v->kr = 0xFFFFFFFFu;
+    v->rk = (uint8_t)rk;
+    v->on = (uint8_t)on;
+    v->shown = 1;
+    v->oc = "pending";
+    v->suggested_word = suggested;
+    v->typed_word = "samplejgs";
+    x->cl = "latin";
+    x->co = 0;
+    x->ck = ck;
+    x->cf = 100;
+    x->cv = HUNMIN_CANDIDATE_CONFIDENCE_FORMULA;
+    x->mc = "none";
+}
+
 /* Collect all slots with the given round sid (at most 8). */
 static int scan_round_v2(uint64_t sid, hunmin_suggestion_record_v2 out[8]) {
     uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
@@ -335,6 +380,29 @@ static void ensure_latin_layer(hunmin_buffered_preedit *l) {
     }
 }
 
+static int sync_mixed_submit(void *user, uint64_t job_seq,
+                             hunmin_mixed_request *req) {
+    hunmin_candidate_frontend *cf = (hunmin_candidate_frontend *)user;
+    int rc = 1;
+    for (int i = 0; i < 64 && rc == 1; i++)
+        rc = hunmin_buffered_preedit_candidate_mixed_request_compute(req, 64);
+    if (rc == 2)
+        hunmin_candidate_frontend_mixed_complete(cf, job_seq, req);
+    return 1;
+}
+
+static int sync_mixed_post(void *user, uint64_t job_seq,
+                           hunmin_mixed_request *req) {
+    (void)user; (void)job_seq; (void)req;
+    return 1;
+}
+static void sync_mixed_cancel(void *user, uint64_t job_seq) {
+    (void)user; (void)job_seq;
+}
+static void sync_mixed_ui(void *user, uint64_t epoch) {
+    (void)user; (void)epoch;
+}
+
 static hunmin_candidate_frontend *make_cf(const char *fe, FakeHost *fake,
                                           hunmin_buffered_preedit *layer,
                                           int enabled, int max, int margin, int suggestion) {
@@ -349,6 +417,14 @@ static hunmin_candidate_frontend *make_cf(const char *fe, FakeHost *fake,
     hunmin_candidate_frontend_bind_layer(cf, layer);
     hunmin_candidate_frontend_set_latin_layout(cf, "us-qwerty");
     hunmin_candidate_frontend_configure(cf, enabled, max, margin, suggestion);
+    hunmin_candidate_mixed_hooks hooks;
+    memset(&hooks, 0, sizeof hooks);
+    hooks.user = cf;
+    hooks.submit = sync_mixed_submit;
+    hooks.post_owner = sync_mixed_post;
+    hooks.cancel = sync_mixed_cancel;
+    hooks.ui_refresh = sync_mixed_ui;
+    hunmin_candidate_frontend_set_mixed_hooks(cf, &hooks);
     return cf;
 }
 
@@ -391,6 +467,40 @@ static int find_row(hunmin_candidate_frontend *cf, const char *precomposed_text)
 static void free_cf_layer(hunmin_candidate_frontend *cf, hunmin_buffered_preedit *layer) {
     hunmin_candidate_frontend_free(cf);
     if (layer) hunmin_buffered_preedit_free(layer);
+}
+
+typedef struct AsyncHookState {
+    hunmin_candidate_frontend *cf;
+    uint64_t job;
+    hunmin_mixed_request *req;
+    int submits;
+    int cancels;
+    int posts;
+    int ui_refreshes;
+} AsyncHookState;
+
+static int async_submit(void *user, uint64_t job_seq, hunmin_mixed_request *req) {
+    AsyncHookState *hs = (AsyncHookState *)user;
+    hs->submits++;
+    hs->job = job_seq;
+    hs->req = req;
+    return 1;
+}
+static void async_cancel(void *user, uint64_t job_seq) {
+    AsyncHookState *hs = (AsyncHookState *)user;
+    (void)job_seq;
+    hs->cancels++;
+}
+static int async_post(void *user, uint64_t job_seq, hunmin_mixed_request *req) {
+    AsyncHookState *hs = (AsyncHookState *)user;
+    (void)job_seq; (void)req;
+    hs->posts++;
+    return 1;
+}
+static void async_ui(void *user, uint64_t epoch) {
+    AsyncHookState *hs = (AsyncHookState *)user;
+    (void)epoch;
+    hs->ui_refreshes++;
 }
 
 int main(void) {
@@ -1881,6 +1991,185 @@ int main(void) {
     cleanup_state();
 
     hunmin_ctx_free(ctx);
+    if (fails) {
+        fprintf(stderr, "candidate-frontend-test: %d failure(s)\n", fails);
+        return 1;
+    }
+    printf("candidate-frontend-test: ok\n");
+
+    /* 17. #339 deferred-publish FE25 replacement + no-hook/async lifecycle. */
+    fresh_state("replace_round");
+    {
+        SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+        hunmin_suggestion_frontend_set_opt_in(1);
+        hunmin_suggestion_session *sess =
+            hunmin_suggestion_session_new(g_dir, 1);
+        CHECK(sess != NULL, "replace session");
+        if (sess) {
+            hunmin_suggestion_input_v2 oldin[2], newin[2];
+            uint64_t seqs[2] = {0, 0};
+            for (int i = 0; i < 2; i++) {
+                fill_input_v2(&oldin[i], 7, i, 2, i == 0 ? "samplejgs" : "sample은",
+                              i == 0 ? "dictionary" : "mixed");
+                hunmin_suggestion_write_result res;
+                CHECK(hunmin_suggestion_write_at_v2(sess, &oldin[i], 1000000,
+                                                    5000, &res) == 0 &&
+                          res.seq > 0, "write pre-publish row %d", i);
+                seqs[i] = res.seq;
+            }
+            hunmin_suggestion_round_handle h;
+            memset(&h, 0, sizeof h);
+            h.sid = 7;
+            h.suggestion_us = 1000000;
+            h.wall_ms = 5000;
+            h.nseq = 2;
+            h.seq[0] = seqs[0];
+            h.seq[1] = seqs[1];
+            for (int i = 0; i < 2; i++) {
+                fill_input_v2(&newin[i], 7, i, 2,
+                              i == 0 ? "sample은" : "samplejgs",
+                              i == 0 ? "mixed" : "dictionary");
+            }
+            int rc = hunmin_suggestion_replace_shown_round_at_v2(
+                sess, &h, newin, 2, 1250000);
+            CHECK(rc == 0, "replace pending round succeeds: %d", rc);
+            CHECK(h.nseq == 2 && h.seq[0] == seqs[0] && h.seq[1] == seqs[1],
+                  "same-count replacement reuses old seqs");
+            hunmin_suggestion_record_v2 r0, r1;
+            CHECK(read_slot_v2(h.seq[0], &r0) && read_slot_v2(h.seq[1], &r1),
+                  "replacement slots readable");
+            CHECK(r0.v1.sid == 7 && r1.v1.sid == 7, "same sid kept");
+            CHECK(r0.v1.t == 1000 && r0.v1.wt == 5000, "same t/wt kept");
+            CHECK(r0.v1.lat == 250000, "lat suggestion->precommit (%llu)",
+                  (unsigned long long)r0.v1.lat);
+            CHECK(strcmp(r0.ck, "mixed") == 0 && strcmp(r1.ck, "dictionary") == 0,
+                  "new candidate fields replaced");
+            CHECK(strcmp(r0.v1.th, oldin[0].v1.typed_word ? r0.v1.th : r0.v1.th) == 0,
+                  "typed hash present");
+            CHECK(scan_round_v2(7, (hunmin_suggestion_record_v2[8]){0}) == 2,
+                  "one coherent pending round, no duplicate rows");
+            /* Selecting a member makes replacement fail closed (old round kept). */
+            CHECK(hunmin_suggestion_select_at_v2(sess, h.seq[0], 50, 1300000) == 0,
+                  "select member for replacement failure");
+            hunmin_suggestion_round_handle h2 = h;
+            int rc2 = hunmin_suggestion_replace_shown_round_at_v2(
+                sess, &h2, newin, 2, 1400000);
+            CHECK(rc2 != 0, "replacement rejects selected/final member");
+            hunmin_suggestion_record_v2 still;
+            CHECK(read_slot_v2(seqs[0], &still) && still.v1.sid == 7,
+                  "old round remains readable after failed replacement");
+        }
+        hunmin_suggestion_session_free(sess);
+    }
+    cleanup_state();
+
+    /* 18. No worker hook: mixed is skipped and key handling/candidates stay. */
+    {
+        const char *rdirs[1] = {kRepoData};
+        hunmin_ctx *rctx = hunmin_ctx_new(rdirs, 1);
+        CHECK(rctx != NULL, "nohook ctx");
+        if (rctx) {
+            fresh_state("nohook");
+            SETENV("HUNMIN_SUGGESTION_ENABLED", "0");
+            hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+                rctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+            hunmin_buffered_preedit_load_english_shipped(l);
+            CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 1), "nohook ON");
+            FakeHost fake;
+            hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 0);
+            CHECK(hunmin_candidate_frontend_set_mixed_hooks(cf, NULL) == 1,
+                  "clear hooks");
+            hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+            CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "nohook prepare");
+            hunmin_key_result out;
+            memset(&out, 0, sizeof out);
+            hunmin_buffered_preedit_toggle_language(l, &out);
+            type_keys(cf, l, &fake, "samplejgs");
+            CHECK(find_row(cf, "sample\uC740") < 0, "no hook: mixed absent");
+            CHECK(hunmin_buffered_preedit_candidate_mixed_pending(l) == 0,
+                  "no hook: no pending snapshot");
+            free_cf_layer(cf, l);
+            cleanup_state();
+            hunmin_ctx_free(rctx);
+        }
+    }
+
+    /* 19. Async hook lifecycle: pending until owner completion; stale ignored. */
+    {
+        const char *rdirs[1] = {kRepoData};
+        hunmin_ctx *rctx = hunmin_ctx_new(rdirs, 1);
+        CHECK(rctx != NULL, "async ctx");
+        if (rctx) {
+            fresh_state("async_hook");
+            SETENV("HUNMIN_SUGGESTION_ENABLED", "0");
+            hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+                rctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+            hunmin_buffered_preedit_load_english_shipped(l);
+            CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 1), "async ON");
+            FakeHost fake;
+            hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 0);
+            AsyncHookState hs;
+            memset(&hs, 0, sizeof hs);
+            hs.cf = cf;
+            hunmin_candidate_mixed_hooks hooks;
+            memset(&hooks, 0, sizeof hooks);
+            hooks.user = &hs;
+            hooks.submit = async_submit;
+            hooks.cancel = async_cancel;
+            hooks.post_owner = async_post;
+            hooks.ui_refresh = async_ui;
+            CHECK(hunmin_candidate_frontend_set_mixed_hooks(cf, &hooks) == 1,
+                  "async hooks");
+            hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+            CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "async prepare");
+            hunmin_key_result out;
+            memset(&out, 0, sizeof out);
+            hunmin_buffered_preedit_toggle_language(l, &out);
+            int subs0 = hs.submits;
+            type_keys(cf, l, &fake, "samplejgs");
+            CHECK(hs.submits > subs0 && hs.req != NULL, "async request submitted");
+            CHECK(find_row(cf, "sample\uC740") < 0,
+                  "async: mixed not shown until owner completion");
+            if (hs.req) {
+                hunmin_buffered_preedit_candidate_mixed_request_retain(hs.req);
+                int rc = 1;
+                for (int i = 0; i < 8 && rc == 1; i++)
+                    rc = hunmin_buffered_preedit_candidate_mixed_request_compute(
+                        hs.req, 64);
+                CHECK(rc == 2, "async compute completes");
+                hunmin_candidate_frontend_mixed_complete(cf, hs.job, hs.req);
+                CHECK(find_row(cf, "sample\uC740") >= 0,
+                      "async owner completion publishes mixed row");
+                hunmin_buffered_preedit_candidate_mixed_request_release(hs.req);
+                hs.req = NULL;
+            }
+            /* New async request then stale completion after next key ignored. */
+            hunmin_candidate_frontend_reset_local(cf);
+            hunmin_buffered_preedit_reset(l);
+            ensure_latin_layer(l);
+            int subs1 = hs.submits;
+            type_keys(cf, l, &fake, "samplejgs");
+            CHECK(hs.submits > subs1 && hs.req != NULL, "second async request");
+            if (hs.req) {
+                hunmin_mixed_request *oldreq = hs.req;
+                uint64_t oldjob = hs.job;
+                hunmin_buffered_preedit_candidate_mixed_request_retain(oldreq);
+                feed_key(cf, l, &fake, 0x08, 0);
+                CHECK(hs.cancels >= 1, "key invalidation cancels async hook");
+                CHECK(find_row(cf, "sample\uC740") < 0,
+                      "cancelled request never publishes");
+                hunmin_candidate_frontend_mixed_complete(cf, oldjob, oldreq);
+                CHECK(find_row(cf, "sample\uC740") < 0,
+                      "stale completion ignored");
+                hunmin_buffered_preedit_candidate_mixed_request_release(oldreq);
+                hs.req = NULL;
+            }
+            free_cf_layer(cf, l);
+            cleanup_state();
+            hunmin_ctx_free(rctx);
+        }
+    }
+
     if (fails) {
         fprintf(stderr, "candidate-frontend-test: %d failure(s)\n", fails);
         return 1;

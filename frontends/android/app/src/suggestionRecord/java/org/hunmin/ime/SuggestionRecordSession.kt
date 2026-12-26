@@ -218,6 +218,9 @@ internal class SuggestionRecordSession(
     override fun suggestionRound(
         sid: ULong, suggestionUs: ULong, wallMs: ULong, inputs: List<SuggestionInput>,
     ): RoundHandle? = queue.suggestionRound(sid, suggestionUs, wallMs, inputs)
+    override fun replaceShownRoundAtV2(
+        handle: RoundHandle, newInputs: List<SuggestionInput>, on: Int, eventUs: ULong,
+    ): Boolean = queue.replaceShownRoundAtV2(handle, newInputs, on, eventUs)
     override fun select(handle: RoundHandle, rk: Int, sdMs: ULong?, eventUs: ULong): Boolean =
         queue.select(handle, rk, sdMs, eventUs)
     override fun settle(

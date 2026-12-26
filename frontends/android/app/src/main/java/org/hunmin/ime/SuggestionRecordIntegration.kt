@@ -20,9 +20,9 @@ internal class RoundHandle(
     val sid: ULong,
     val suggestionUs: ULong,
     val epoch: ULong,
-    val on: Int,
+    var on: Int,
 ) {
-    internal val seqs = LongArray(on) // 0 = not written yet / failed
+    internal val seqs = LongArray(8) // 0 = not written yet / failed
     @Volatile internal var failed: Boolean = false
 }
 
@@ -104,6 +104,11 @@ internal interface SuggestionRecordIntegration {
     fun suggestionRound(
         sid: ULong, suggestionUs: ULong, wallMs: ULong, inputs: List<SuggestionInput>,
     ): RoundHandle? = null
+    /* #339 deferred-publish FE25 precommit: atomically replace the pending
+     * shown round with the staged rows (same sid/t/th, new rk/on/fields/lat). */
+    fun replaceShownRoundAtV2(
+        handle: RoundHandle, newInputs: List<SuggestionInput>, on: Int, eventUs: ULong,
+    ): Boolean = false
     fun select(handle: RoundHandle, rk: Int, sdMs: ULong?, eventUs: ULong): Boolean = false
     fun settle(
         handle: RoundHandle, rk: Int, outcome: String, dtMs: ULong,

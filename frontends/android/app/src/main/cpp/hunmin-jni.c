@@ -688,6 +688,88 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateCho
     return hunmin_buffered_preedit_candidate_choose(l, (int)i, &out) ? 1 : 0;
 }
 
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateChooseAt(
+        JNIEnv *env, jclass k, jlong layer, jint i, jlong expected_generation) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    if (!l) return 0;
+    hunmin_key_result out;
+    memset(&out, 0, sizeof out);
+    return hunmin_buffered_preedit_candidate_choose_at(
+               l, (int)i, (uint64_t)expected_generation, &out) ? 1 : 0;
+}
+
+JNIEXPORT jlong JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateListGeneration(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jlong)hunmin_buffered_preedit_candidate_list_generation(l) : 0;
+}
+
+/* #339 deferred mixed scheduler pass-throughs (request compute is worker-safe
+ * and touches only the immutable request + prepared-data view). */
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateMixedPending(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jint)hunmin_buffered_preedit_candidate_mixed_pending(l) : 0;
+}
+
+JNIEXPORT jlong JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateMixedRequestNew(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    hunmin_mixed_request *req = NULL;
+    if (!l || !hunmin_buffered_preedit_candidate_mixed_request_new(l, &req) || !req)
+        return 0;
+    return (jlong)(intptr_t)req;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateMixedRequestCompute(
+        JNIEnv *env, jclass k, jlong req, jint max_splits) {
+    (void)env; (void)k;
+    if (!req) return 0;
+    return (jint)hunmin_buffered_preedit_candidate_mixed_request_compute(
+        (hunmin_mixed_request *)(intptr_t)req, (int)max_splits);
+}
+
+JNIEXPORT void JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateMixedRequestRelease(
+        JNIEnv *env, jclass k, jlong req) {
+    (void)env; (void)k;
+    if (req)
+        hunmin_buffered_preedit_candidate_mixed_request_release(
+            (hunmin_mixed_request *)(intptr_t)req);
+}
+
+JNIEXPORT jlong JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateMixedPreparePublish(
+        JNIEnv *env, jclass k, jlong layer, jlong req) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    if (!l || !req) return 0;
+    hunmin_mixed_stage *staged = NULL;
+    if (!hunmin_buffered_preedit_candidate_mixed_prepare_publish(
+            l, (hunmin_mixed_request *)(intptr_t)req, &staged) || !staged)
+        return 0;
+    return (jlong)(intptr_t)staged;
+}
+
+JNIEXPORT jlong JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateMixedCommitPublish(
+        JNIEnv *env, jclass k, jlong layer, jlong staged) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    if (!l || !staged) return 0;
+    return (jlong)hunmin_buffered_preedit_candidate_mixed_commit_publish(
+        l, (hunmin_mixed_stage *)(intptr_t)staged);
+}
+
+JNIEXPORT void JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateMixedStageDiscard(
+        JNIEnv *env, jclass k, jlong staged) {
+    (void)env; (void)k;
+    if (staged)
+        hunmin_buffered_preedit_candidate_mixed_stage_discard(
+            (hunmin_mixed_stage *)(intptr_t)staged);
+}
+
 JNIEXPORT void JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateContextClear(
         JNIEnv *env, jclass k, jlong layer) {
     (void)env; (void)k;

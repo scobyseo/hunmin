@@ -78,6 +78,17 @@ typedef struct hunmin_suggestion_write_result {
     uint64_t epoch;
 } hunmin_suggestion_write_result;
 
+/* Opaque-ish handle for one pending shown round (#339 deferred-publish
+ * replacement). Holds the round sid, its key-event timestamp and the row seqs
+ * returned by the single-round writer. */
+typedef struct hunmin_suggestion_round_handle {
+    uint64_t sid;
+    uint64_t suggestion_us;
+    uint64_t wall_ms;
+    int nseq;
+    uint64_t seq[8];
+} hunmin_suggestion_round_handle;
+
 /* Create a session. No file, directory, key or timer is created until an
  * enabled write/ingest needs it (design §2 opt-in). */
 hunmin_suggestion_session *hunmin_suggestion_session_new(const char *private_dir,
@@ -146,6 +157,13 @@ int hunmin_suggestion_write_at_v2(hunmin_suggestion_session *s,
 int hunmin_suggestion_write_v2(hunmin_suggestion_session *s,
                                const hunmin_suggestion_input_v2 *in,
                                uint64_t *out_seq);
+/* Atomically replace a pending, unselected shown round with the staged rows
+ * (same sid/t/th, new rk/on/candidate fields, lat from suggestion->precommit).
+ * Returns 0 on success (updates handle seqs), nonzero on stale/failure/lock;
+ * on failure the old pending round is left readable and no new rows exist. */
+int hunmin_suggestion_replace_shown_round_at_v2(
+    hunmin_suggestion_session *s, hunmin_suggestion_round_handle *handle,
+    const hunmin_suggestion_input_v2 *new_inputs, int on, uint64_t event_us);
 int hunmin_suggestion_select_at(hunmin_suggestion_session *s, uint64_t seq,
                            uint64_t sd_ms, uint64_t event_us);
 int hunmin_suggestion_session_round_boundary_at(hunmin_suggestion_session *s,

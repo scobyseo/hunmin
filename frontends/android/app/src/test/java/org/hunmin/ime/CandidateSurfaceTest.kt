@@ -653,7 +653,9 @@ class CandidateSurfaceTest {
             val ic = RecordingInputConnection()
             assertTrue(adapter.toggleLanguage(ic))
             typeWord(adapter, ic, "godms")
-            assertTrue(adapter.candidateRefresh() > 0)
+            adapter.candidateRefresh()
+            assertTrue("deferred mixed computes off the key path",
+                adapter.awaitMixedReady())
             val idx = findCandidate(adapter, "go은")
             assertTrue("mixed go은 offered on Android strip", idx >= 0)
             assertEquals("mixed", adapter.candidateSourceKind(idx))
@@ -666,7 +668,9 @@ class CandidateSurfaceTest {
             assertEquals(0, adapter.candidateRefresh())
             assertEquals(0, adapter.candidateCount())
             adapter.candidateSuspend(false)
-            assertTrue(adapter.candidateRefresh() > 0)
+            adapter.candidateRefresh()
+            assertTrue("deferred mixed resumes after suspension",
+                adapter.awaitMixedReady())
             val idx2 = findCandidate(adapter, "go은")
             assertTrue("mixed candidate resumes after suspension", idx2 >= 0)
             val before = ic.commits.size
@@ -725,6 +729,34 @@ class CandidateSurfaceTest {
         } finally {
             adapter.close()
             HunminNativeBridge.nativeCtxFree(shipped)
+        }
+    }
+
+    @Test
+    fun chooseAtStaleDisplayEpochFailsAndClearsPriorJudgement() {
+        val adapter = HunminAdapter(
+            ctx, "dubeolsik", "us-qwerty", "word", candidateSurface = true,
+        )
+        try {
+            assertTrue(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
+            val ic = RecordingInputConnection()
+            adapter.onKey(key('r'), 0, ic)
+            adapter.onKey(key('k'), 0, ic)
+            assertTrue(adapter.candidateRefresh() > 0)
+            val idx = findCandidate(adapter, "가나")
+            assertTrue(idx >= 0)
+            val gen = adapter.candidateListGeneration()
+            assertTrue(gen > 0L)
+            val before = ic.commits.size
+            assertNull(adapter.chooseCandidateAt(idx, gen + 12345L))
+            assertEquals("stale epoch commits nothing", before, ic.commits.size)
+            assertEquals(-1, adapter.takeJudgement())
+            val chosen = adapter.chooseCandidateAt(idx, gen)
+            assertNotNull(chosen)
+            assertEquals("가나", chosen!!.text)
+            assertTrue(adapter.chooseCandidateDeliverAt(idx, gen + 999L, ic).not())
+        } finally {
+            adapter.close()
         }
     }
 

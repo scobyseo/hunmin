@@ -529,9 +529,10 @@ class HunminInputMethodService : InputMethodService() {
             indices.add(ei)
         }
         val byIndex = entries.associateBy { it.engineIndex }
+        val listGeneration = e.candidateListGeneration().toULong()
         val shown = CandidatePresenter.fromEngine(indices, byIndex) { i ->
             e.candidateConfidence(i)
-        }
+        }.map { it.copy(listGeneration = listGeneration) }
         return CandidateSnapshot(
             entries = entries,
             listGuard = e.candidateListGuard(),
@@ -541,6 +542,7 @@ class HunminInputMethodService : InputMethodService() {
             shownMax = shownMax,
             showExact = showExact,
             shown = shown,
+            listGeneration = listGeneration,
         )
     }
 
@@ -658,7 +660,10 @@ class HunminInputMethodService : InputMethodService() {
         }
         val tapUs = nowUs()
         val choice = try {
-            e.chooseCandidate(sc.engineIndex)
+            if (sc.listGeneration != 0uL)
+                e.chooseCandidateAt(sc.engineIndex, sc.listGeneration.toLong())
+            else
+                e.chooseCandidate(sc.engineIndex)
         } catch (ex: UnsatisfiedLinkError) {
             Log.e(TAG, "hunmin: native candidate choose unavailable", ex)
             clearChipOnly()

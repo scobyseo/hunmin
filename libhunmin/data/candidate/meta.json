@@ -1,7 +1,7 @@
 {
  "what": "FE24 shared candidate-model lexicon, per-layout key indexes, error models, ranking profiles and shared recognition data (#482)",
  "generator": "tools/build-candidate-lexicon.py",
- "model_version": "candidate/2",
+ "model_version": "candidate/3",
  "source": {
   "inputs": [
    {
@@ -61,6 +61,13 @@
     "sha256": "71ce28b1543be3fbbd58774f1c7dbc693f481600583ef762134f1cf0354fbe42",
     "format": "Python source tarball (.py token names)",
     "role": "Latin identifier/word counts"
+   },
+   {
+    "source": "hunmin-en-us",
+    "sha256": "a36ce0fea3bcb5d15e8de4c1e366f62a77874a897280a8780f917d088c7754b5",
+    "format": "sorted JSON string array (lowercase ASCII English dictionary; hunmin-en-us)",
+    "role": "English dictionary membership for the atomic marker: command/code tokens absent from en-US are marked atomic; en-US-coincident tokens stay combinable",
+    "attribution": "libhunmin/data/modes/LICENSE.md and meta.json (SCOWL/BSD terms; no new source or licence)"
    }
   ],
   "layout_hashes": {
@@ -94,33 +101,34 @@
    "contractions": "recognize-rules.json korean.contractions declares data rules; coda_n strips a final modern Hangul syllable's coda ㄴ when the stripped form is a recognised lexicon word, ko_form standalone word or user word",
    "segmentation": "recognize-rules.json korean.segmentation bounds a deterministic DP that splits an unrecognised Hangul reading of at least min_total_len syllables into 2..max_segments recognised pieces (min_segment_len syllables each, bounded max_work) in the Latin/English composing layer only; commit keeps the typed reading without inserted spaces and parts are reported for diagnostics",
    "mixed": {
-    "rules": "recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); subset class match; exact NFC form; condition not evaluated on Latin stem",
+    "rules": "recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); subset class match; exact NFC form; condition not evaluated on Latin stem; ranked competition with whole interpretations; deferred off key path; min_typed_keys gate",
     "particle_rows": "recognize-ko.bin ending/particle rows from kfreq-particles (allow=1)",
     "key_mapping": "runtime replay through active layouts; no stored particle key map",
-    "rules_sha256": "5ef4932e71ecf1da61110b20a0fd6306fbd688f92186334a79c531f5bf0b544a",
-    "ranking_sha256": "617ab19b876374febcf3742cdc76211e94ec33392aba8bea841ed7873ac63031"
+    "atomic_rows": "recognize-latin.bin version 2 class bit 0x04 atomic/non-combinable; command/code tokens absent from modes/en-US.json; excludes compound-decomposition parts only",
+    "rules_sha256": "f17729a701e1e4dc95f8164f8de4ed82ae7f3f1065e5834e0f836a3a1dd6c7d1",
+    "ranking_sha256": "87ac1be2ed80a9880882b94a76fcff1f410f251503349b38a7bce10746291745"
    },
    "provenance": "logical source ids + SHA-256 only; no machine-local paths; raw inputs stay outside the repository",
    "files": {
     "recognize-rules.json": {
      "schema": "hunmin.candidate-recognize-rules/1",
      "version": 1,
-     "model_version": "candidate/2"
+     "model_version": "candidate/3"
     },
     "recognize-latin.bin": {
      "schema": "HMLAT001",
-     "version": 1,
-     "model_version": "candidate/2"
+     "version": 2,
+     "model_version": "candidate/3"
     },
     "recognize-ko.bin": {
      "schema": "HMRKO001",
      "version": 1,
-     "model_version": "candidate/2"
+     "model_version": "candidate/3"
     },
     "derived-ko.bin": {
      "schema": "HMRDK001",
      "version": 1,
-     "model_version": "candidate/2"
+     "model_version": "candidate/3"
     }
    }
   },
@@ -171,6 +179,7 @@
   },
   "recognition": {
    "latin_entries": 26890,
+   "latin_atomic_entries": 22474,
    "ko_forms": 37523,
    "ko_endings": 825,
    "ko_particles": 155,
@@ -213,17 +222,17 @@
   {
    "name": "error-onscreen-dubeolsik.json",
    "bytes": 11849,
-   "sha256": "02033be8cb42b3d368e76927698336ce1eaed8f096a4ee849cc493a6e799c237"
+   "sha256": "f4031e5b345462df5cc5b7b9fa2adfbe6b65eff10f497e25e633910db4864618"
   },
   {
    "name": "error-physical-sin3-p2-basic.json",
    "bytes": 11875,
-   "sha256": "e822fcce60a1f4cbe69800d8f1f4a27267f7aeab926081573919cf1a05d4f8be"
+   "sha256": "33fa5d79cccff8c12947a8e27f639f5789761a7069baf855524cc3332517baae"
   },
   {
    "name": "error-physical-sin3-p2.json",
    "bytes": 11869,
-   "sha256": "04cfe8d69b272ce583997dcdcae1e87082a64d07696defab5ef3d007c41990a9"
+   "sha256": "04f5f9d8c8c70e60851700363b69aa6bcd8950fc699109b00a35ee18534a0798"
   },
   {
    "name": "keys-dubeolsik.bin",
@@ -248,7 +257,7 @@
   {
    "name": "ranking.json",
    "bytes": 10946,
-   "sha256": "617ab19b876374febcf3742cdc76211e94ec33392aba8bea841ed7873ac63031"
+   "sha256": "87ac1be2ed80a9880882b94a76fcff1f410f251503349b38a7bce10746291745"
   },
   {
    "name": "recognize-ko.bin",
@@ -258,12 +267,12 @@
   {
    "name": "recognize-latin.bin",
    "bytes": 464071,
-   "sha256": "bee3df349d22e9d185b525851d639dbc7b1ea1f9627dff0361000128c945ab8b"
+   "sha256": "7b283112103c829fb5220ba776af6b83d9531f0040ab9fcd2297df83ba548948"
   },
   {
    "name": "recognize-rules.json",
-   "bytes": 3109,
-   "sha256": "5ef4932e71ecf1da61110b20a0fd6306fbd688f92186334a79c531f5bf0b544a"
+   "bytes": 3127,
+   "sha256": "f17729a701e1e4dc95f8164f8de4ed82ae7f3f1065e5834e0f836a3a1dd6c7d1"
   }
  ],
  "does_not_represent": [

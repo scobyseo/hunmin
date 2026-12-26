@@ -1282,6 +1282,156 @@ internal class SuggestionRecordWriter(
         return result
     }
 
+    /** #339 deferred-publish FE25 precommit: atomically replace a pending,
+     *  unselected round with staged rows under the same sid/suggestion time/
+     *  typed-word hash (new rk/on/candidate fields, lat suggestion->precommit).
+     *  On any validation/write failure the previous pending round stays
+     *  readable and no partial new round is left; returns true on success. */
+    fun replaceShownRoundAtV2(
+        handle: RoundHandle,
+        newInputs: List<SuggestionInput>,
+        on: Int,
+        eventUs: ULong,
+    ): Boolean {
+        if (!enabled || secureActive || newerSchema) return false
+        if (on !in 1..8 || handle.on !in 1..8 || newInputs.size < on) return false
+        if (handle.failed) return false
+        val d = dir ?: return false
+        if (!d.isDirectory) return false
+        var ok = false
+        withLock(true) {
+            if (!installExistingKeyFromDisk(d)) return@withLock
+            val kid = keyId ?: return@withLock
+            val lease = vault.acquire() ?: return@withLock
+            val k = lease.key
+            try {
+                val (lr, raf) = readHeaderAndRing(d, kid)
+                if (lr == null || raf == null) return@withLock
+                try {
+                    val h = lr.header
+                    val nold = handle.on
+                    val oldrecs = Array(nold) { _ -> null as SuggestionRecord? }
+                    val oldslots = Array(nold) { ByteArray(SLOT_BYTES) }
+                    for (i in 0 until nold) {
+                        val seq = handle.seqs[i].toULong()
+                        if (seq == 0uL || seq <= h.ingestSeq || seq > h.writeSeq)
+                            return@withLock
+                        val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                        val off = 256L + index.toLong() * SLOT_BYTES
+                        val slot = ByteArray(SLOT_BYTES)
+                        readAt(raf, off, slot)
+                        oldslots[i] = slot
+                        val (st, rec) = decodeSlot(slot, index, kid)
+                        if (st != 1 || rec == null || rec.seq != seq ||
+                            rec.oc != "pending" || rec.sd != null || rec.sid != handle.sid)
+                            return@withLock
+                        oldrecs[i] = rec
+                    }
+                    val t0 = oldrecs[0] ?: return@withLock
+                    for (i in 1 until nold) {
+                        val r = oldrecs[i] ?: return@withLock
+                        if (r.sid != t0.sid || r.th != t0.th || r.t != t0.t ||
+                            r.mv != t0.mv || r.mode != t0.mode || r.lay != t0.lay)
+                            return@withLock
+                    }
+                    val newrecs = ArrayList<SuggestionRecord>(on)
+                    for (i in 0 until on) {
+                        val inp = newInputs[i]
+                        val local = inp.copy(
+                            seq = (i + 1).toULong(), s = t0.s, wt = t0.wt, t = t0.t,
+                            dt = ULong.MAX_VALUE, sd = null, finalWord = null,
+                            oc = "pending", shown = 1, rk = i, on = on,
+                            lat = if (eventUs >= handle.suggestionUs)
+                                eventUs - handle.suggestionUs else 0uL,
+                            mc = "none",
+                        )
+                        val rec = buildRecord(k, local)
+                        if (rec.th != t0.th || rec.sid != t0.sid ||
+                            rec.mv != t0.mv || rec.mode != t0.mode ||
+                            rec.lay != t0.lay)
+                            return@withLock
+                        newrecs.add(rec)
+                    }
+                    val reuse = minOf(nold, on)
+                    val newseqs = ULongArray(on)
+                    val appendedSeqs = ArrayList<ULong>()
+                    var nextSeq = h.writeSeq
+                    var headerChanged = false
+                    try {
+                        for (i in 0 until reuse) {
+                            val seq = handle.seqs[i].toULong()
+                            newseqs[i] = seq
+                            val rec = newrecs[i].copy(seq = seq, ki = hex(kid))
+                            val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                            writeAt(raf, 256L + index.toLong() * SLOT_BYTES,
+                                encodeSlot(renderRecord(rec)))
+                        }
+                        for (i in reuse until on) {
+                            nextSeq++
+                            val rec = newrecs[i].copy(seq = nextSeq, ki = hex(kid))
+                            val index = ((nextSeq - 1u) % SLOT_COUNT.toULong()).toInt()
+                            writeAt(raf, 256L + index.toLong() * SLOT_BYTES,
+                                encodeSlot(renderRecord(rec)))
+                            newseqs[i] = nextSeq
+                            appendedSeqs.add(nextSeq)
+                        }
+                        for (i in on until nold) {
+                            val seq = handle.seqs[i].toULong()
+                            val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                            writeAt(raf, 256L + index.toLong() * SLOT_BYTES,
+                                ByteArray(SLOT_BYTES))
+                        }
+                        if (nextSeq != h.writeSeq) {
+                            h.writeSeq = nextSeq
+                            h.generation++
+                            if (h.generation == 0L) h.generation = 1
+                            val newPos = 1 - lr.primaryPos
+                            writeHeader(raf, h, newPos)
+                            lr.primaryPos = newPos
+                            headerChanged = true
+                        }
+                        raf.fd.sync()
+                        for (i in 0 until nold) forgetPending(handle.seqs[i].toULong())
+                        if (pendingSid != handle.sid) {
+                            pending.clear(); pendingSid = handle.sid
+                        }
+                        for (i in 0 until on) {
+                            if (pending.size < 8)
+                                pending.add(PendingSuggestion(newseqs[i], handle.suggestionUs))
+                            handle.seqs[i] = newseqs[i].toLong()
+                        }
+                        for (i in on until 8) handle.seqs[i] = 0L
+                        handle.on = on
+                        ok = true
+                    } catch (e: Exception) {
+                        /* Roll back to the old pending round (never both). */
+                        for (i in 0 until nold) {
+                            val seq = handle.seqs[i].toULong()
+                            val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                            writeAt(raf, 256L + index.toLong() * SLOT_BYTES, oldslots[i])
+                        }
+                        for (seq in appendedSeqs) {
+                            val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                            writeAt(raf, 256L + index.toLong() * SLOT_BYTES,
+                                ByteArray(SLOT_BYTES))
+                        }
+                        if (headerChanged) {
+                            h.writeSeq -= appendedSeqs.size.toULong()
+                            h.generation++
+                            if (h.generation == 0L) h.generation = 1
+                            writeHeader(raf, h, lr.primaryPos)
+                        }
+                        raf.fd.sync()
+                        ok = false
+                    }
+                } finally { raf.close() }
+            } catch (e: Exception) {
+                ok = false
+            } finally { vault.release(lease) }
+        }
+        return ok
+    }
+
     /* Implicit new-round boundary: selected-uncommitted becomes unknown with
      * sd preserved (never kept); unselected becomes unknown. dt is derived
      * from the new suggestion's explicit suggestionUs for each pending member. */

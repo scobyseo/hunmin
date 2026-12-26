@@ -1,7 +1,7 @@
 {
  "schema": "hunmin.candidate-ranking/2",
  "version": 2,
- "model_version": "candidate/2",
+ "model_version": "candidate/3",
  "profiles": [
   {
    "surface": "physical",

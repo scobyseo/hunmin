@@ -1460,7 +1460,9 @@ int hunmin_buffered_preedit_load_english(hunmin_buffered_preedit *l, const char 
     hm_wordset *w = english_set(l, true);
     if (!w) return 0;
     if (!path || !*path) return -1;
-    return hm_wordset_load_json(w, path);
+    int rc = hm_wordset_load_json(w, path);
+    hm_cand_on_user_words_changed(l);
+    return rc;
 }
 
 int hunmin_buffered_preedit_load_english_shipped(hunmin_buffered_preedit *l) {
@@ -1469,7 +1471,9 @@ int hunmin_buffered_preedit_load_english_shipped(hunmin_buffered_preedit *l) {
     /* The layer's context names the data dirs, so the caller names no path --
      * the same resolution the hanja/krdict/idioms tables use. Absent stays
      * absent: -1, and every lookup keeps answering 0 (B3, issue #167). */
-    return hm_wordset_load_shipped(w, l->ctx);
+    int rc = hm_wordset_load_shipped(w, l->ctx);
+    hm_cand_on_user_words_changed(l);
+    return rc;
 }
 
 int hunmin_buffered_preedit_load_user_words(hunmin_buffered_preedit *l, const char *path) {
@@ -1478,12 +1482,16 @@ int hunmin_buffered_preedit_load_user_words(hunmin_buffered_preedit *l, const ch
     if (!path || !*path) return -1;
     int max_line = 256, max_file = 1048576, max_entries = 20000, prefix_cap = 64;
     (void)hm_cand_user_caps(l->ctx, &max_line, &max_file, &max_entries, &prefix_cap);
-    return hm_wordset_load_words_caps(w, path, max_line, max_file, max_entries);
+    int rc = hm_wordset_load_words_caps(w, path, max_line, max_file, max_entries);
+    hm_cand_on_user_words_changed(l);
+    return rc;
 }
 
 int hunmin_buffered_preedit_add_user_word(hunmin_buffered_preedit *l, const char *word) {
     hm_wordset *w = english_set(l, true);
-    return w ? hm_wordset_add(w, word) : 0;
+    int rc = w ? hm_wordset_add(w, word) : 0;
+    hm_cand_on_user_words_changed(l);
+    return rc;
 }
 
 int hunmin_buffered_preedit_english_valid(const hunmin_buffered_preedit *l, const char *word) {

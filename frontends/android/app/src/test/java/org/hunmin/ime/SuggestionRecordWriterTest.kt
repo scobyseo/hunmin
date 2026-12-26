@@ -788,6 +788,53 @@ class SuggestionRecordWriterTest {
         shown = 1, suggestedWord = "안녕", typedWord = "안녕",
     )
 
+    @Test fun replaceShownRoundReplacesPendingSameSidAndRejectsSelected() {
+        val dir = tempDir("suggestion-replace-round")
+        try {
+            val w = SuggestionRecordWriter(dir, true)
+            fun v2Row(sid: ULong, rk: Int, on: Int, ck: String, text: String) =
+                completionInput(sid).copy(
+                    v = 2, mode = "latin", lay = "sin3-p2-basic",
+                    llay = "us-qwerty", rk = rk, on = on, sid = sid,
+                    suggestedWord = text, typedWord = "samplejgs",
+                    cl = "latin", co = 0, ck = ck, cf = 100,
+                    cv = SuggestionRecordWriter.CONFIDENCE_FORMULA, mc = "none",
+                )
+            val old = listOf(
+                v2Row(7uL, 0, 2, "dictionary", "samplejgs"),
+                v2Row(7uL, 1, 2, "mixed", "sample은"),
+            )
+            val h = RoundHandle(7uL, 1_000_000uL, 1uL, 2)
+            for ((i, inp) in old.withIndex()) {
+                val r = w.write(inp, 1_000_000uL, 1_797_768_000_000uL)
+                assertTrue("write old $i", r.ok)
+                h.seqs[i] = r.seq.toLong()
+            }
+            val fresh = listOf(
+                v2Row(7uL, 0, 2, "mixed", "sample은"),
+                v2Row(7uL, 1, 2, "dictionary", "samplejgs"),
+            )
+            assertTrue(w.replaceShownRoundAtV2(h, fresh, 2, 1_250_000uL))
+            val r0 = w.readSlotForTest(h.seqs[0].toULong())!!
+            val r1 = w.readSlotForTest(h.seqs[1].toULong())!!
+            assertEquals(7uL, r0.sid)
+            assertEquals(250_000uL, r0.lat)
+            assertEquals("mixed", r0.ck)
+            assertEquals("dictionary", r1.ck)
+            assertEquals(h.seqs[0], 1L)
+            assertEquals(h.seqs[1], 2L)
+            // Selecting a member makes a later replacement fail closed.
+            assertEquals(0, w.select(h.seqs[0].toULong(), null, 1_300_000uL))
+            assertFalse(w.replaceShownRoundAtV2(h, fresh, 2, 1_400_000uL))
+            val still = w.readSlotForTest(1uL)!!
+            assertEquals(7uL, still.sid)
+            assertEquals("mixed", still.ck)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
     @Test fun queuedTapBehindWriteRoundSettlesKeptWithDelayedExecutor() {
         val dir = tempDir("suggestion-queue-tap")
         try {

@@ -196,6 +196,17 @@ object HunminNativeBridge {
     @JvmStatic external fun nativeCandidateTypedKeyCount(layer: Long): Int
     @JvmStatic external fun nativeCandidateTypedWord(layer: Long): String
     @JvmStatic external fun nativeCandidateChoose(layer: Long, i: Int): Int
+    @JvmStatic external fun nativeCandidateChooseAt(
+        layer: Long, i: Int, expectedGeneration: Long,
+    ): Int
+    @JvmStatic external fun nativeCandidateListGeneration(layer: Long): Long
+    @JvmStatic external fun nativeCandidateMixedPending(layer: Long): Int
+    @JvmStatic external fun nativeCandidateMixedRequestNew(layer: Long): Long
+    @JvmStatic external fun nativeCandidateMixedRequestCompute(req: Long, maxSplits: Int): Int
+    @JvmStatic external fun nativeCandidateMixedRequestRelease(req: Long)
+    @JvmStatic external fun nativeCandidateMixedPreparePublish(layer: Long, req: Long): Long
+    @JvmStatic external fun nativeCandidateMixedCommitPublish(layer: Long, staged: Long): Long
+    @JvmStatic external fun nativeCandidateMixedStageDiscard(staged: Long)
     @JvmStatic external fun nativeCandidateContextClear(layer: Long)
     @JvmStatic external fun nativeCandidateSuspend(layer: Long, suspended: Boolean)
 

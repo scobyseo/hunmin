@@ -520,6 +520,12 @@ RECOGNITION_FILE_SCHEMAS = {
     "recognize-ko.bin": ("HMRKO001", 1),
     "derived-ko.bin": ("HMRDK001", 1),
 }
+ENGLISH_DICT_SOURCE = "hunmin-en-us"
+ENGLISH_DICT_FORMAT = ("sorted JSON string array (lowercase ASCII English dictionary; "
+                       "hunmin-en-us)")
+ENGLISH_DICT_ROLE = ("English dictionary membership for the atomic marker: command/code "
+                     "tokens absent from en-US are marked atomic; en-US-coincident tokens "
+                     "stay combinable")
 RECOGNITION_EXCLUSIONS_REQUIRED = (
     "ai hub 119", "man-pages", "stack exchange", "kldp",
     "package metadata", "openjdk", "wikimedia edit histories",
@@ -533,6 +539,12 @@ MIXED_META_CONSTANTS = {
     "rules": "recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); subset class match; exact NFC form; condition not evaluated on Latin stem",
     "particle_rows": "recognize-ko.bin ending/particle rows from kfreq-particles (allow=1)",
     "key_mapping": "runtime replay through active layouts; no stored particle key map",
+}
+MIXED_META_TARGET_CONSTANTS = {
+    "rules": "recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); subset class match; exact NFC form; condition not evaluated on Latin stem; ranked competition with whole interpretations; deferred off key path; min_typed_keys gate",
+    "particle_rows": "recognize-ko.bin ending/particle rows from kfreq-particles (allow=1)",
+    "key_mapping": "runtime replay through active layouts; no stored particle key map",
+    "atomic_rows": "recognize-latin.bin version 2 class bit 0x04 atomic/non-combinable; command/code tokens absent from modes/en-US.json; excludes compound-decomposition parts only",
 }
 
 def _machine_path_hits(text):
@@ -614,6 +626,11 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
             vfile.err(f"meta.json: missing {key!r}")
     if not isinstance(meta.get("model_version"), str) or not meta.get("model_version"):
         vfile.err("meta.json: model_version must be a non-empty string")
+    declared_mv = meta.get("model_version") if isinstance(meta.get("model_version"), str) else ""
+    if declared_mv not in ("candidate/2", "candidate/3", "fixture/1", "fixture/2", "fixture/3"):
+        vfile.err(f"meta.json: unsupported/unknown model_version {declared_mv!r}")
+    target_shape = declared_mv in ("candidate/3", "fixture/3")
+    legacy_shape = not target_shape
     ver = meta.get("verification")
     if not isinstance(ver, dict) or ver.get("replay_verified") is not True:
         vfile.err("meta.json: verification.replay_verified must be true (builder replay gate)")
@@ -637,6 +654,7 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                 vfile.err(f"candidate/LICENSE.md: exclusions do not name {token!r}")
         if _machine_path_hits(lic_text):
             vfile.err("candidate/LICENSE.md: machine-local path in provenance")
+    english_input = None
     src = meta.get("source")
     if not isinstance(src, dict):
         vfile.err("meta.json: source must be an object")
@@ -646,6 +664,7 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
         if src.get("personal_text_read") is not False:
             vfile.err("meta.json: source.personal_text_read must be false")
         inputs = src.get("inputs")
+        english_input = None
         if not isinstance(inputs, list) or not inputs:
             vfile.err("meta.json: source.inputs must be a non-empty list")
         else:
@@ -658,9 +677,15 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                     vfile.err(f"meta.json: source.inputs[{i}] needs logical source id")
                 elif _machine_path_hits(loc):
                     vfile.err(f"meta.json: source.inputs[{i}] source is a machine path")
+                if inp.get("source") == ENGLISH_DICT_SOURCE:
+                    english_input = inp
                 sha = inp.get("sha256")
                 if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
                     vfile.err(f"meta.json: source.inputs[{i}] needs 64-hex sha256")
+                for fname in ("source", "format", "role", "attribution"):
+                    fv = inp.get(fname)
+                    if isinstance(fv, str) and _machine_path_hits(fv):
+                        vfile.err(f"meta.json: source.inputs[{i}].{fname} is a machine path")
         excl = src.get("exclusions")
         if not isinstance(excl, list) or not excl or not all(
                 isinstance(x, str) and x.strip() for x in excl):
@@ -689,7 +714,10 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
             if not isinstance(info, dict):
                 vfile.err(f"meta.json: method.recognition.files missing {name}")
                 continue
-            if info.get("schema") != schema or info.get("version") != version:
+            want_version = version
+            if name == "recognize-latin.bin":
+                want_version = 2 if target_shape else 1
+            if info.get("schema") != schema or info.get("version") != want_version:
                 vfile.err(f"meta.json: {name} schema/version mismatch")
             if info.get("model_version") != meta.get("model_version"):
                 vfile.err(f"meta.json: {name} model_version does not match meta.model_version")
@@ -858,11 +886,18 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                 if not isinstance(v, (int, float)) or not math.isfinite(v):
                     raise ValueError(f"profile[{i}] source_biases[{k}] not finite")
             for nk in ("mixed_weight", "mixed_bias"):
+                if target_shape and nk not in p:
+                    raise ValueError(f"profile[{i}] missing required {nk}")
                 if nk in p:
                     nv = p.get(nk)
                     if (isinstance(nv, bool) or not isinstance(nv, (int, float))
                             or not math.isfinite(nv)):
                         raise ValueError(f"profile[{i}] {nk} must be a finite number")
+            if "mixed_display_min_score" in p:
+                nv = p.get("mixed_display_min_score")
+                if (isinstance(nv, bool) or not isinstance(nv, (int, float))
+                        or not math.isfinite(nv)):
+                    raise ValueError(f"profile[{i}] mixed_display_min_score must be a finite number")
             for nk in ("neutral_context", "neutral_frequency"):
                 nv = p.get(nk)
                 if not isinstance(nv, (int, float)) or not math.isfinite(nv):
@@ -1321,14 +1356,27 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                     v = mixed.get(bk)
                     if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
                         raise ValueError(f"mixed.{bk} must be an integer in [{lo},{hi}]")
-                if not isinstance(mixed.get("suppress_when_whole_recognized"), bool):
-                    raise ValueError("mixed.suppress_when_whole_recognized must be a boolean")
+                for bk, lo, hi in (("min_typed_keys", 1, 64),
+                                   ("deferred_max_splits_per_call", 1, 64)):
+                    if target_shape and bk not in mixed:
+                        raise ValueError(f"mixed.{bk} is required for candidate/3 shape")
+                    if bk in mixed:
+                        v = mixed.get(bk)
+                        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+                            raise ValueError(f"mixed.{bk} must be an integer in [{lo},{hi}]")
+                if "suppress_when_whole_recognized" in mixed:
+                    if not isinstance(mixed.get("suppress_when_whole_recognized"), bool):
+                        raise ValueError("mixed.suppress_when_whole_recognized must be a boolean")
+                    if target_shape:
+                        raise ValueError("mixed.suppress_when_whole_recognized must be omitted in candidate/3")
                 mixed_rules_present = True
                 mixed_rules_mask = cmask
+            elif target_shape:
+                raise ValueError("mixed is required for candidate/3 shape")
         except Exception as e:
             vfile.err(f"recognize-rules.json: {e}")
 
-    def _check_rec_bin(name, magic, header_fields, entry_kind):
+    def _check_rec_bin(name, magic, header_fields, entry_kind, expected_version=1):
         fp = directory / name
         vfile.data = f"candidate/{name}"
         if not fp.is_file():
@@ -1344,21 +1392,45 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
             vals = []
             for _ in range(header_fields):
                 vals.append(_u32(rb, off)); off += 4
-            if vals[0] != 1:
-                raise ValueError(f"unsupported version {vals[0]}")
+            if vals[0] != expected_version:
+                raise ValueError(f"unsupported/mismatched version {vals[0]} (expected {expected_version})")
             return rb, off, vals
         except Exception as e:
             vfile.err(f"{name}: {e}")
             return None
 
-    res = _check_rec_bin("recognize-latin.bin", b"HMLAT001", 3, "latin")
+    res = _check_rec_bin("recognize-latin.bin", b"HMLAT001", 3, "latin",
+                         expected_version=2 if target_shape else 1)
     if res:
         try:
             rb, off, vals = res
             n, cap = vals[1], vals[2]
             if cap > 500000 or n > cap:
                 raise ValueError("entry cap exceeded")
+            en_words = None
+            en_sha = None
+            if target_shape:
+                en_path = data_root / "modes" / "en-US.json"
+                if not en_path.is_file():
+                    en_path = (Path(__file__).resolve().parent.parent /
+                               "libhunmin" / "data" / "modes" / "en-US.json")
+                if not en_path.is_file():
+                    raise ValueError("committed modes/en-US.json unavailable for target shape")
+                en_bytes = en_path.read_bytes()
+                en_sha = hashlib.sha256(en_bytes).hexdigest()
+                try:
+                    en_list = json.loads(en_bytes.decode("utf-8"))
+                except Exception as e:
+                    raise ValueError(f"malformed en-US dictionary: {e}")
+                if (not isinstance(en_list, list) or not en_list or
+                        not all(isinstance(w, str) and w and w.isascii() and
+                                w == w.lower() and w.isalpha() or
+                                (isinstance(w, str) and re.fullmatch(r"[a-z]+(?:['-][a-z]+)*", w))
+                                for w in en_list)):
+                    raise ValueError("malformed en-US dictionary shape")
+                en_words = set(en_list)
             prev = None
+            atomic_count = 0
             for i in range(n):
                 ln = struct.unpack_from("<H", rb, off)[0]; off += 2
                 if ln == 0 or off + ln + 5 > len(rb):
@@ -1368,13 +1440,52 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                 classes = rb[off]; off += 1
                 if not re.fullmatch(r"[a-z]+(?:['-][a-z]+)*|[a-z][a-z0-9._+-]*", text):
                     raise ValueError(f"entry[{i}] {text!r} out of Latin shape")
-                if count == 0 or classes == 0 or (classes & ~3):
-                    raise ValueError(f"entry[{i}] bad count/classes")
+                if not target_shape:
+                    if count == 0 or classes == 0 or (classes & ~0x03):
+                        raise ValueError(f"entry[{i}] bad count/classes")
+                else:
+                    if count == 0:
+                        raise ValueError(f"entry[{i}] bad count")
+                    if (classes & ~0x07) or not (classes & 0x03):
+                        raise ValueError(f"entry[{i}] bad v2 classes 0x{classes:02x}")
+                    if classes & 0x04:
+                        atomic_count += 1
+                        if en_words is not None and text in en_words:
+                            raise ValueError(f"entry[{i}] {text!r} atomic but present in en-US")
                 if prev is not None and text <= prev:
                     raise ValueError(f"entry[{i}] not sorted/unique")
                 prev = text
             if off != len(rb):
                 raise ValueError("trailing bytes")
+            rc = meta.get("counts", {}).get("recognition") if isinstance(meta.get("counts"), dict) else None
+            if isinstance(rc, dict):
+                if "latin_entries" in rc:
+                    got = rc.get("latin_entries")
+                    if not isinstance(got, int) or isinstance(got, bool) or got != n:
+                        vfile.err(f"meta.json counts.recognition.latin_entries {got!r} != {n}")
+                if target_shape:
+                    got = rc.get("latin_entries")
+                    if not isinstance(got, int) or isinstance(got, bool):
+                        vfile.err("meta.json counts.recognition.latin_entries missing for target")
+                    got = rc.get("latin_atomic_entries")
+                    if not isinstance(got, int) or isinstance(got, bool) or got != atomic_count:
+                        vfile.err(f"meta.json counts.recognition.latin_atomic_entries {got!r} != {atomic_count}")
+            elif target_shape:
+                vfile.err("meta.json counts.recognition missing for target")
+            if target_shape:
+                if not isinstance(english_input, dict):
+                    vfile.err("meta.json source.inputs missing explicit hunmin-en-us en-US provenance entry")
+                else:
+                    if english_input.get("source") != ENGLISH_DICT_SOURCE:
+                        vfile.err("meta.json hunmin-en-us source logical id mismatch")
+                    if english_input.get("role") != ENGLISH_DICT_ROLE:
+                        vfile.err("meta.json hunmin-en-us provenance role mismatch")
+                    if english_input.get("format") != ENGLISH_DICT_FORMAT:
+                        vfile.err("meta.json hunmin-en-us provenance format mismatch")
+                    if not isinstance(english_input.get("attribution"), str) or not english_input.get("attribution"):
+                        vfile.err("meta.json hunmin-en-us provenance attribution pointer missing")
+                    if english_input.get("sha256") != en_sha:
+                        vfile.err("meta.json hunmin-en-us provenance sha256 does not match committed modes/en-US.json")
         except Exception as e:
             vfile.err(f"recognize-latin.bin: {e}")
     res = _check_rec_bin("recognize-ko.bin", b"HMRKO001", 4, "ko")
@@ -1446,14 +1557,16 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                         vfile.err("recognize-ko.bin classification counts do not sum to ko_endings")
                 method_rec = meta.get("method", {}).get("recognition") if isinstance(meta.get("method"), dict) else None
                 mx = method_rec.get("mixed") if isinstance(method_rec, dict) else None
+                consts = MIXED_META_TARGET_CONSTANTS if target_shape else MIXED_META_CONSTANTS
                 if not isinstance(mx, dict):
                     vfile.err("meta.json method.recognition.mixed missing for mixed/ending data")
                 else:
-                    want_keys = set(MIXED_META_CONSTANTS) | {"rules_sha256", "ranking_sha256"}
+                    want_keys = set(consts) | {"rules_sha256", "ranking_sha256"}
                     if set(mx.keys()) != want_keys:
-                        vfile.err("meta.json method.recognition.mixed must have exactly the five #339 fields")
+                        shape_n = "six" if target_shape else "five"
+                        vfile.err(f"meta.json method.recognition.mixed must have exactly the {shape_n} #339 fields")
                     else:
-                        for k, want in MIXED_META_CONSTANTS.items():
+                        for k, want in consts.items():
                             if mx.get(k) != want:
                                 vfile.err(f"meta.json method.recognition.mixed.{k} constant mismatch")
                         for k, fname in (("rules_sha256", "recognize-rules.json"),

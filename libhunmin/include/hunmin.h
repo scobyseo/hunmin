@@ -732,6 +732,39 @@ HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_pree
  * call. */
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_count(const hunmin_buffered_preedit *l);
 
+/* Deferred mixed stem+particle computation (#339, append-only FE15 API).
+ * Owner-thread request/apply plus worker read-only compute over a refcounted
+ * prepared-data view; the key path never evaluates mixed splits. */
+typedef struct hunmin_mixed_request hunmin_mixed_request;
+typedef struct hunmin_mixed_stage hunmin_mixed_stage;
+HUNMIN_EXPORT uint64_t hunmin_buffered_preedit_candidate_list_generation(const hunmin_buffered_preedit *l);
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_mixed_pending(const hunmin_buffered_preedit *l);
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_mixed_request_new(const hunmin_buffered_preedit *l, hunmin_mixed_request **out);
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_mixed_request_compute(hunmin_mixed_request *req, int max_splits);
+HUNMIN_EXPORT void hunmin_buffered_preedit_candidate_mixed_request_cancel(hunmin_mixed_request *req);
+HUNMIN_EXPORT void hunmin_buffered_preedit_candidate_mixed_request_retain(hunmin_mixed_request *req);
+HUNMIN_EXPORT void hunmin_buffered_preedit_candidate_mixed_request_release(hunmin_mixed_request *req);
+HUNMIN_EXPORT void hunmin_buffered_preedit_candidate_mixed_discard(hunmin_buffered_preedit *l);
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_mixed_prepare_publish(hunmin_buffered_preedit *l, hunmin_mixed_request *req, hunmin_mixed_stage **out_staged);
+HUNMIN_EXPORT uint64_t hunmin_buffered_preedit_candidate_mixed_commit_publish(hunmin_buffered_preedit *l, hunmin_mixed_stage *staged);
+HUNMIN_EXPORT void hunmin_buffered_preedit_candidate_mixed_stage_discard(hunmin_mixed_stage *staged);
+HUNMIN_EXPORT uint64_t hunmin_buffered_preedit_candidate_mixed_stage_list_generation(const hunmin_mixed_stage *staged);
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_mixed_stage_count(const hunmin_mixed_stage *staged);
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_mixed_stage_shown_count(const hunmin_mixed_stage *staged);
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_mixed_stage_shown_index(const hunmin_mixed_stage *staged, int shown_rank);
+HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_mixed_stage_text(const hunmin_mixed_stage *staged, int i);
+HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_mixed_stage_kind(const hunmin_mixed_stage *staged, int i);
+HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_mixed_stage_cause(const hunmin_mixed_stage *staged, int i);
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_mixed_stage_first_error(const hunmin_mixed_stage *staged, int i);
+HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_mixed_stage_language(const hunmin_mixed_stage *staged, int i);
+HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_mixed_stage_source_kind(const hunmin_mixed_stage *staged, int i);
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_mixed_stage_opposite(const hunmin_mixed_stage *staged, int i);
+HUNMIN_EXPORT unsigned hunmin_buffered_preedit_candidate_mixed_stage_guard(const hunmin_mixed_stage *staged, int i);
+HUNMIN_EXPORT unsigned hunmin_buffered_preedit_candidate_mixed_stage_list_guard(const hunmin_mixed_stage *staged);
+HUNMIN_EXPORT double hunmin_buffered_preedit_candidate_mixed_stage_feature(const hunmin_mixed_stage *staged, int i, const char *name);
+HUNMIN_EXPORT double hunmin_buffered_preedit_candidate_mixed_stage_score(const hunmin_mixed_stage *staged, int i);
+HUNMIN_EXPORT double hunmin_buffered_preedit_candidate_mixed_stage_confidence(const hunmin_mixed_stage *staged, int i);
+
 /* Candidate orthogonal axes (#482): "hangul"/"latin", source kind
  * "lexicon"|"dictionary"|"command"|"compound"|"ending"|"user"|"mixed"|"other"
  * (mixed = mixed Latin stem + Korean particle candidate, FE25 2026-12-26
@@ -836,6 +869,9 @@ HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_model_version(const 
  * Returns 1; 0 for stale/out-of-range index or ineligible candidate, changing
  * no text/list. */
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out);
+/* Versioned selection (append-only): same entry-clear contract as choose and
+ * rejects a stale/display-epoch mismatch before changing any text/list. */
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_choose_at(hunmin_buffered_preedit *l, int i, uint64_t expected_list_generation, hunmin_key_result *out);
 
 /* Clear the in-memory previous-word ring (document/focus change, FE23). */
 HUNMIN_EXPORT void hunmin_buffered_preedit_candidate_context_clear(hunmin_buffered_preedit *l);

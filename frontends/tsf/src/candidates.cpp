@@ -166,6 +166,7 @@ public:
     uint64_t suggestWriteErrors_ = 0;
     uint64_t lastRefreshUs_ = 0;
     uint64_t lastRecordUs_ = 0;
+    uint64_t suggestListGeneration_ = 0;
     ITfContext *suggestPic_ = nullptr;
     int suggestClickRow_ = 0;
 
@@ -409,7 +410,8 @@ public:
         const int engineIdx = suggestEngineIdx_[row];
         const uint64_t rowSeq = (row < kMaxShownSuggestions) ? pendingSeqs_[row] : 0;
         hunmin_key_result out{};
-        if (!hunmin_buffered_preedit_candidate_choose(layer, engineIdx, &out)) {
+        if (!hunmin_buffered_preedit_candidate_choose_at(
+                layer, engineIdx, suggestListGeneration_, &out)) {
             /* Stale/out-of-range choose: engine cleared any prior pending
              * judgement at entry; do NOT select, write, settle or deliver. Hide
              * the stale presentation and leave the pending round for normal
@@ -570,6 +572,8 @@ public:
         HideSuggestionPresentation();
         const uint64_t t0 = hunmin_session_now_us(nullptr);
         const int n = hunmin_buffered_preedit_candidate_refresh(layer);
+        suggestListGeneration_ =
+            hunmin_buffered_preedit_candidate_list_generation(layer);
         /* #482 shown mapping: the engine's shown accessors are the single
          * source of truth for rows, ranks, confidence and records. */
         int shown = hunmin_buffered_preedit_candidate_shown_count(layer);
@@ -621,6 +625,7 @@ public:
             lastRefreshUs_ = 1; /* measured floor: positive model latency */
 
         if (rows.empty()) {
+            suggestListGeneration_ = 0;
             HideSuggestionPresentation();
             return;
         }

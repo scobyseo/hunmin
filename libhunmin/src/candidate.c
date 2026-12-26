@@ -385,7 +385,9 @@ typedef struct {
     double source_weight[8];
     double source_bias[8];
     double mixed_weight, mixed_bias;
-    int mixed_bad; /* malformed mixed_weight/mixed_bias -> mixed pool fail-closed */
+    int mixed_bad; /* malformed mixed ranking fields -> mixed pool fail-closed */
+    double mixed_display_min_score;
+    int mixed_display_present;
     double neutral_context, neutral_frequency;
 } rank_profile;
 
@@ -438,7 +440,9 @@ typedef struct {
     unsigned mixed_class_mask;
     unsigned mixed_stem_sources;
     int mixed_min_stem_len, mixed_max_splits, mixed_max_suffix_keys, mixed_max_candidates;
+    int mixed_min_typed_keys, mixed_deferred_max_splits_per_call;
     int mixed_suppress_whole;
+    int mixed_suppress_present;
     char latin_adj[26][8]; /* ASCII letter -> adjacent letters (data-driven) */
     int n_latin_adj[26];
     char word_shape[64], command_shape[64];
@@ -446,6 +450,7 @@ typedef struct {
 
 typedef struct hm_cand_data hm_cand_data;
 struct hm_cand_data {
+    int refs; /* atomic refcount: ctx + request prepared-data views */
     int state; /* 0 untried, 1 loaded, -1 failed */
     char dir[1024];
     char meta_version[64];
@@ -1034,6 +1039,15 @@ static bool parse_profile_fields(const cJSON *pj, int ki, rank_profile *p) {
         else
             p->mixed_bias = mbj->valuedouble;
     }
+    const cJSON *mfj = cJSON_GetObjectItemCaseSensitive(pj, "mixed_display_min_score");
+    if (mfj) {
+        if (!cJSON_IsNumber(mfj) || !isfinite(mfj->valuedouble))
+            p->mixed_bad = 1;
+        else {
+            p->mixed_display_min_score = mfj->valuedouble;
+            p->mixed_display_present = 1;
+        }
+    }
     json_num(pj, "neutral_context", &p->neutral_context);
     json_num(pj, "neutral_frequency", &p->neutral_frequency);
     if (!isfinite(p->neutral_context) || !isfinite(p->neutral_frequency)) return false;
@@ -1290,15 +1304,30 @@ static bool parse_mixed_rules(const cJSON *root, recog_rules *ru) {
         !rec_rule_int(m, "max_splits", &max_splits, 1, 64) ||
         !rec_rule_int(m, "max_suffix_keys", &max_suffix, 1, 32) ||
         !rec_rule_int(m, "max_candidates", &max_candidates, 1, 8)) return false;
+    int min_typed = 3, deferred = 4;
+    if (cJSON_GetObjectItemCaseSensitive(m, "min_typed_keys")) {
+        if (!rec_rule_int(m, "min_typed_keys", &min_typed, 1, 64)) return false;
+    }
+    if (cJSON_GetObjectItemCaseSensitive(m, "deferred_max_splits_per_call")) {
+        if (!rec_rule_int(m, "deferred_max_splits_per_call", &deferred, 1, 64)) return false;
+    }
+    int suppress_whole = 0, suppress_present = 0;
     const cJSON *suppress = cJSON_GetObjectItemCaseSensitive(m, "suppress_when_whole_recognized");
-    if (!cJSON_IsBool(suppress)) return false;
+    if (suppress) {
+        if (!cJSON_IsBool(suppress)) return false;
+        suppress_present = 1;
+        suppress_whole = cJSON_IsTrue(suppress) ? 1 : 0;
+    }
     ru->mixed_class_mask = cmask;
     ru->mixed_stem_sources = smask;
     ru->mixed_min_stem_len = min_stem;
     ru->mixed_max_splits = max_splits;
     ru->mixed_max_suffix_keys = max_suffix;
     ru->mixed_max_candidates = max_candidates;
-    ru->mixed_suppress_whole = cJSON_IsTrue(suppress) ? 1 : 0;
+    ru->mixed_min_typed_keys = min_typed;
+    ru->mixed_deferred_max_splits_per_call = deferred;
+    ru->mixed_suppress_whole = suppress_whole;
+    ru->mixed_suppress_present = suppress_present;
     ru->mixed_present = 1;
     return true;
 }
@@ -1461,7 +1490,8 @@ static bool load_latin_table(hm_cand_data *d) {
     bool ok = false;
     lat_entry *arr = NULL;
     if (!magic || memcmp(magic, "HMLAT001", 8) != 0) goto done;
-    if (rd_u32(&r) != 1) goto done;
+    uint32_t lver = rd_u32(&r);
+    if (lver != 1 && lver != 2) goto done;
     uint32_t n = rd_u32(&r), cap = rd_u32(&r);
     if (!r.ok || cap > 500000 || n > cap) goto done;
     arr = n ? calloc(n, sizeof *arr) : NULL;
@@ -1473,7 +1503,12 @@ static bool load_latin_table(hm_cand_data *d) {
         const unsigned char *tb = rd_bytes(&r, ln);
         uint32_t count = rd_u32(&r);
         uint8_t classes = rd_u8(&r);
-        if (!r.ok || !tb || count == 0 || classes == 0 || (classes & ~3u)) goto done;
+        if (!r.ok || !tb || count == 0) goto done;
+        if (lver == 1) {
+            if (classes == 0 || (classes & ~3u)) goto done;
+        } else {
+            if ((classes & ~7u) || !(classes & 3u)) goto done;
+        }
         char *txt = malloc(ln + 1);
         if (!txt) goto done;
         memcpy(txt, tb, ln);
@@ -1608,6 +1643,7 @@ static void load_recognition(hm_cand_data *d) {
 
 static void cand_data_clear(hm_cand_data *d) {
     if (!d) return;
+    int saved_refs = d->refs;
     for (uint32_t i = 0; i < d->nwords; i++) free(d->words[i].text);
     free(d->words);
     free(d->derived_stem);
@@ -1629,6 +1665,7 @@ static void cand_data_clear(hm_cand_data *d) {
     free(d->errs);
     free(d->ranks);
     memset(d, 0, sizeof *d);
+    d->refs = saved_refs;
     d->state = -1;
 }
 
@@ -1687,6 +1724,7 @@ static hm_cand_data *cand_data_ensure(hunmin_ctx *ctx) {
     hm_cand_data *d = calloc(1, sizeof *d);
     if (!d) return NULL;
     ctx->cand = d;
+    d->refs = 1;
     d->state = -1;
     char path[1400];
     if (!cand_find_dir(ctx, d->dir, sizeof d->dir)) return NULL;
@@ -1722,8 +1760,28 @@ static hm_cand_data *cand_data_ensure(hunmin_ctx *ctx) {
     return d;
 }
 
+static int cand_ref_inc(hm_cand_data *d) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return (int)_InterlockedIncrement((volatile long *)&d->refs);
+#else
+    return __atomic_add_fetch(&d->refs, 1, __ATOMIC_RELAXED);
+#endif
+}
+static int cand_ref_dec(hm_cand_data *d) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return (int)_InterlockedDecrement((volatile long *)&d->refs);
+#else
+    return __atomic_sub_fetch(&d->refs, 1, __ATOMIC_ACQ_REL);
+#endif
+}
+static hm_cand_data *cand_data_retain(hm_cand_data *d) {
+    if (d) (void)cand_ref_inc(d);
+    return d;
+}
+
 void hm_cand_data_free(struct hm_cand_data *d) {
     if (!d) return;
+    if (cand_ref_dec(d) > 0) return;
     cand_data_clear(d);
     free(d);
 }
@@ -1827,6 +1885,18 @@ static int lat_exact(const hm_cand_data *d, const char *tok) {
     return -1;
 }
 
+/* Read-only recognition environment shared by the owner layer path and the
+ * deferred mixed worker. The worker fills this from its immutable data view;
+ * no layer/context access or lazy data loading is permitted there. */
+typedef struct {
+    hm_cand_data *d;
+    hm_wordset *shared;
+    hm_wordset *english;
+    bool hangul_mode;
+    bool old_layout;
+    const hunmin_buffered_preedit *layer; /* owner only; NULL for worker */
+} hm_recog_env;
+
 static const ko_form *ko_form_find(const hm_cand_data *d, const char *txt, uint32_t *lo_out) {
     uint32_t lo = 0, hi = d->nko_forms;
     while (lo < hi) {
@@ -1873,8 +1943,9 @@ static bool has_archaic_jamo(const char *s) {
     return false;
 }
 
-static int ko_stem_classes(const hm_cand_data *d, const hunmin_buffered_preedit *l,
-                           const char *stem, uint8_t *flags_out) {
+static int ko_stem_classes(const hm_recog_env *ev, const char *stem,
+                           uint8_t *flags_out) {
+    const hm_cand_data *d = ev->d;
     int wid = find_word_id(d, stem);
     const ko_form *f = ko_form_find(d, stem, NULL);
     if (wid >= 0 || (f && (f->flags & 1))) {
@@ -1893,7 +1964,7 @@ static int ko_stem_classes(const hm_cand_data *d, const hunmin_buffered_preedit 
         if (flags_out) *flags_out = f->flags;
         return f->classes;
     }
-    if (l && l->english && hm_wordset_has_local(l->english, stem)) {
+    if (ev->english && hm_wordset_has_local(ev->english, stem)) {
         if (flags_out) *flags_out = 3;
         return KO_CLASS_NOMINAL;
     }
@@ -1926,13 +1997,12 @@ static bool ko_condition_holds(int cond, const char *stem) {
 /* Exact standalone Korean forms only: lexicon/derived words, ko_form standalone
  * words and user words. Ending/particle rows are not standalone forms, so a
  * contraction or segmentation step can never validate a bare suffix. */
-static bool ko_exact_standalone(const hm_cand_data *d, const hunmin_buffered_preedit *l,
-                                const char *form) {
+static bool ko_exact_standalone(const hm_recog_env *ev, const char *form) {
     if (!form || !*form) return false;
-    if (find_word_id(d, form) >= 0) return true;
-    const ko_form *f = ko_form_find(d, form, NULL);
+    if (find_word_id(ev->d, form) >= 0) return true;
+    const ko_form *f = ko_form_find(ev->d, form, NULL);
     if (f && (f->flags & 1)) return true;
-    if (l && l->english && hm_wordset_has_local(l->english, form)) return true;
+    if (ev->english && hm_wordset_has_local(ev->english, form)) return true;
     return false;
 }
 
@@ -1957,23 +2027,23 @@ static bool ko_strip_coda_n(const char *s, char *out, size_t cap) {
 /* Data-declared contraction rule (recognize-rules.json korean.contractions):
  * a reading ending in coda ㄴ is recognised when the stripped form is an exact
  * standalone Korean form. Recursion depth and word-length caps are bounded. */
-static bool ko_contraction_match(const hm_cand_data *d, const hunmin_buffered_preedit *l,
-                                 const char *form, int depth, char *base_out,
-                                 size_t basecap) {
-    if (!d->rules.ko_contraction_coda_n || depth > 1) return false;
+static bool ko_contraction_match(const hm_recog_env *ev, const char *form,
+                                 int depth, char *base_out, size_t basecap) {
+    if (!ev->d->rules.ko_contraction_coda_n || depth > 1) return false;
     size_t len = strlen(form);
-    if (!len || len > (size_t)d->rules.ko_max_word_len * 3) return false;
+    if (!len || len > (size_t)ev->d->rules.ko_max_word_len * 3) return false;
     char stripped[512];
     if (!ko_strip_coda_n(form, stripped, sizeof stripped)) return false;
-    if (ko_exact_standalone(d, l, stripped)) {
+    if (ko_exact_standalone(ev, stripped)) {
         if (base_out && basecap) snprintf(base_out, basecap, "%s", stripped);
         return true;
     }
-    return ko_contraction_match(d, l, stripped, depth + 1, base_out, basecap);
+    return ko_contraction_match(ev, stripped, depth + 1, base_out, basecap);
 }
 
-static bool ko_decompose(const hm_cand_data *d, const hunmin_buffered_preedit *l,
-                         const char *nfc, int depth, char *parts, size_t partscap) {
+static bool ko_decompose(const hm_recog_env *ev, const char *nfc, int depth,
+                         char *parts, size_t partscap) {
+    const hm_cand_data *d = ev->d;
     size_t len = strlen(nfc);
     if (len > (size_t)d->rules.ko_max_word_len * 3) return false;
     int wid = find_word_id(d, nfc);
@@ -1983,7 +2053,7 @@ static bool ko_decompose(const hm_cand_data *d, const hunmin_buffered_preedit *l
     }
     const ko_form *f = ko_form_find(d, nfc, NULL);
     if (f && (f->flags & 1) && depth == 0) return true;
-    if (l && l->english && hm_wordset_has_local(l->english, nfc) && depth == 0) return true;
+    if (ev->english && hm_wordset_has_local(ev->english, nfc) && depth == 0) return true;
     if (depth >= d->rules.ko_max_attachments) return false;
     int maxs = d->rules.ko_max_ending_len * 3;
     if ((int)len < maxs) maxs = (int)len;
@@ -2004,14 +2074,14 @@ static bool ko_decompose(const hm_cand_data *d, const hunmin_buffered_preedit *l
             if (cut < (size_t)d->rules.ko_min_stem_len) continue;
             if (!ko_condition_holds(e->cond, stem)) continue;
             uint8_t flags = 0;
-            int classes = ko_stem_classes(d, l, stem, &flags);
+            int classes = ko_stem_classes(ev, stem, &flags);
             if (!(classes & e->allow)) continue;
             if (flags || find_word_id(d, stem) >= 0) {
                 matched = true;
                 break;
             }
             if (depth + 1 < d->rules.ko_max_attachments &&
-                ko_decompose(d, l, stem, depth + 1, parts, partscap)) {
+                ko_decompose(ev, stem, depth + 1, parts, partscap)) {
                 matched = true;
                 break;
             }
@@ -2041,8 +2111,7 @@ static bool ko_decompose(const hm_cand_data *d, const hunmin_buffered_preedit *l
 #define KO_SEG_MAX_PARTS 9
 
 typedef struct {
-    const hm_cand_data *d;
-    const hunmin_buffered_preedit *l;
+    const hm_recog_env *ev;
     const char *nfc;
     size_t off[KO_SEG_MAX_SYLLABLES];
     int n;
@@ -2051,15 +2120,14 @@ typedef struct {
     short next_end[KO_SEG_MAX_SYLLABLES][KO_SEG_MAX_PARTS];
 } ko_seg_ctx;
 
-static bool ko_segment_recognized(const hm_cand_data *d, const hunmin_buffered_preedit *l,
-                                  const char *seg) {
+static bool ko_segment_recognized(const hm_recog_env *ev, const char *seg) {
     if (!seg || !*seg) return false;
-    if (strlen(seg) > (size_t)d->rules.ko_max_word_len * 3) return false;
+    if (strlen(seg) > (size_t)ev->d->rules.ko_max_word_len * 3) return false;
     char parts[256];
     parts[0] = 0;
-    if (ko_decompose(d, l, seg, 0, parts, sizeof parts)) return true;
+    if (ko_decompose(ev, seg, 0, parts, sizeof parts)) return true;
     char base[512];
-    return ko_contraction_match(d, l, seg, 0, base, sizeof base);
+    return ko_contraction_match(ev, seg, 0, base, sizeof base);
 }
 
 static bool ko_seg_dp(ko_seg_ctx *c, int pos, int used) {
@@ -2080,7 +2148,7 @@ static bool ko_seg_dp(ko_seg_ctx *c, int pos, int used) {
         char seg[512];
         memcpy(seg, c->nfc + s, seg_len);
         seg[seg_len] = 0;
-        if (!ko_segment_recognized(c->d, c->l, seg)) continue;
+        if (!ko_segment_recognized(c->ev, seg)) continue;
         if (ko_seg_dp(c, end, used + 1)) {
             c->memo[pos][used] = 1;
             c->next_end[pos][used] = (short)end;
@@ -2090,14 +2158,15 @@ static bool ko_seg_dp(ko_seg_ctx *c, int pos, int used) {
     return false;
 }
 
-static bool ko_segment(const hm_cand_data *d, const hunmin_buffered_preedit *l,
-                       const char *nfc, char *parts, size_t partscap) {
+static bool ko_segment(const hm_recog_env *ev, const char *nfc,
+                       char *parts, size_t partscap) {
+    const hm_cand_data *d = ev->d;
     if (!d->rules.ko_seg_max_segments) return false;
     size_t len = strlen(nfc);
     if (!len || len > (size_t)d->rules.ko_max_word_len * 3) return false;
     ko_seg_ctx c;
     memset(&c, 0, sizeof c);
-    c.d = d; c.l = l; c.nfc = nfc;
+    c.ev = ev; c.nfc = nfc;
     c.max_seg = d->rules.ko_seg_max_segments;
     c.min_len = d->rules.ko_seg_min_len;
     c.max_work = d->rules.ko_seg_max_work;
@@ -2180,7 +2249,10 @@ static int probe_magic_header(const char *path, const char *magic, uint32_t want
     size_t got = fread(b, 1, sizeof b, f);
     fclose(f);
     if (got < 20 || memcmp(b, magic, 8) != 0) return 0;
-    if (le32(b + 8) != want_ver) return 0;
+    if (kind == 1) { /* latin: updated engine accepts legacy v1 and v2 */
+        uint32_t v = le32(b + 8);
+        if (v != 1 && v != 2) return 0;
+    } else if (le32(b + 8) != want_ver) return 0;
     if (kind == 0) { /* lexicon */
         if (got < 24) return 0;
         uint32_t nw = le32(b + 12);
@@ -2307,39 +2379,84 @@ static bool latin_shape_command(const char *s, const recog_rules *ru) {
     return true;
 }
 
-/* Exact Latin word lookup in one source (used by compound parts). */
-static int latin_exact_simple(const hm_cand_data *d, const hunmin_buffered_preedit *l,
-                              const char *tok, const char **kind_out) {
-    if (l && l->english && hm_wordset_is_user_overlay(l->english) &&
-        hm_wordset_has_local(l->english, tok)) {
+/* Exact Latin word lookup in one source. `for_compound` enables the #339
+ * atomic/non-combinable rule: an atomic recognize-latin row is not a compound
+ * part unless the token is an en-US dictionary word or a user word. Whole
+ * exact/prefix/command/symbol/mixed-stem recognition uses for_compound=false
+ * and keeps the original class precedence. */
+static int latin_exact_simple_env(const hm_recog_env *ev, const char *tok,
+                                  const char **kind_out, bool for_compound) {
+    const hm_cand_data *d = ev->d;
+    if (ev->english && hm_wordset_is_user_overlay(ev->english) &&
+        hm_wordset_has_local(ev->english, tok)) {
         if (kind_out) *kind_out = "user";
         return 1;
     }
     int ei = lat_exact(d, tok);
-    if (ei >= 0 && (d->latin[ei].classes & 2)) {
+    bool classes = ei >= 0;
+    bool has_cmd = classes && (d->latin[ei].classes & 2);
+    bool has_dict = classes && (d->latin[ei].classes & 1);
+    bool atomic = classes && (d->latin[ei].classes & 4);
+    bool row_combinable = classes && (has_cmd || has_dict) && !atomic;
+    bool en_word = (ev->shared && hm_wordset_has(ev->shared, tok)) ||
+                   (ev->english && !hm_wordset_is_user_overlay(ev->english) &&
+                    hm_wordset_has_local(ev->english, tok));
+    if (!for_compound) {
+        if (has_cmd) {
+            if (kind_out) *kind_out = "command";
+            return 1;
+        }
+        if (en_word) {
+            if (kind_out) *kind_out = "dictionary";
+            return 1;
+        }
+        if (has_dict) {
+            if (kind_out) *kind_out = "dictionary";
+            return 1;
+        }
+        return 0;
+    }
+    /* Compound-part eligibility: user > non-atomic command/dictionary row >
+     * en-US dictionary (en-US words stay combinable regardless of the marker). */
+    if (row_combinable && has_cmd) {
         if (kind_out) *kind_out = "command";
         return 1;
     }
-    hm_wordset *shared = hm_wordset_shared((hunmin_ctx *)l->ctx);
-    if (shared && hm_wordset_has(shared, tok)) {
+    if (en_word) {
         if (kind_out) *kind_out = "dictionary";
         return 1;
     }
-    if (l && l->english && hm_wordset_has_local(l->english, tok) &&
-        !hm_wordset_is_user_overlay(l->english)) {
-        if (kind_out) *kind_out = "dictionary";
-        return 1;
-    }
-    if (ei >= 0 && (d->latin[ei].classes & 1)) {
+    if (row_combinable && has_dict) {
         if (kind_out) *kind_out = "dictionary";
         return 1;
     }
     return 0;
 }
 
-static bool latin_compound_dp(const hm_cand_data *d, const hunmin_buffered_preedit *l,
-                              const char *s, size_t pos, int depth, char *parts,
-                              size_t partscap, bool *first) {
+static int latin_exact_simple(const hm_cand_data *d, const hunmin_buffered_preedit *l,
+                              const char *tok, const char **kind_out) {
+    hm_recog_env ev;
+    memset(&ev, 0, sizeof ev);
+    ev.d = d;
+    ev.shared = l && l->ctx ? hm_wordset_shared((hunmin_ctx *)l->ctx) : NULL;
+    ev.english = l ? l->english : NULL;
+    return latin_exact_simple_env(&ev, tok, kind_out, false);
+}
+
+static int latin_compound_part(const hm_cand_data *d, const hunmin_buffered_preedit *l,
+                               const char *tok, const char **kind_out) {
+    hm_recog_env ev;
+    memset(&ev, 0, sizeof ev);
+    ev.d = d;
+    ev.shared = l && l->ctx ? hm_wordset_shared((hunmin_ctx *)l->ctx) : NULL;
+    ev.english = l ? l->english : NULL;
+    return latin_exact_simple_env(&ev, tok, kind_out, true);
+}
+
+static bool latin_compound_dp_env(const hm_recog_env *ev, const char *s,
+                                  size_t pos, int depth, char *parts,
+                                  size_t partscap, bool *first) {
+    const hm_cand_data *d = ev->d;
     size_t n = strlen(s);
     if (pos >= n) return depth >= 2;
     if (depth >= d->rules.compound_max_parts) return false;
@@ -2351,7 +2468,7 @@ static bool latin_compound_dp(const hm_cand_data *d, const hunmin_buffered_preed
         memcpy(part, s + pos, take);
         part[take] = 0;
         const char *kind = NULL;
-        if (!latin_exact_simple(d, l, part, &kind)) continue;
+        if (!latin_exact_simple_env(ev, part, &kind, true)) continue;
         size_t oldlen = strlen(parts);
         if (depth == 0) {
             snprintf(parts, partscap, "%s", part);
@@ -2366,22 +2483,39 @@ static bool latin_compound_dp(const hm_cand_data *d, const hunmin_buffered_preed
             parts[oldlen] = 0;
             continue;
         }
-        if (latin_compound_dp(d, l, s, pos + take, depth + 1, parts, partscap, first))
+        if (latin_compound_dp_env(ev, s, pos + take, depth + 1, parts, partscap, first))
             return true;
         parts[oldlen] = 0;
     }
     return false;
 }
 
-int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading,
-                   hm_recog_info *out) {
+static void recog_env_from_layer(const hm_recog_env *ev,
+                                 const hunmin_buffered_preedit *l,
+                                 bool need_latin_shared) {
+    hm_recog_env *e = (hm_recog_env *)ev;
+    memset(e, 0, sizeof *e);
+    e->d = l->ctx ? l->ctx->cand : NULL;
+    e->shared = (need_latin_shared && l->ctx)
+                    ? hm_wordset_shared((hunmin_ctx *)l->ctx) : NULL;
+    e->english = l->english;
+    e->hangul_mode = l->hangul_mode;
+    e->layer = l;
+    if (l->ctx && l->hangul_id) {
+        for (int i = 0; i < l->ctx->n; i++)
+            if (!strcmp(l->ctx->layouts[i].id, l->hangul_id))
+                e->old_layout = l->ctx->layouts[i].old_hangul_structural;
+    }
+}
+
+int hm_recog_latin_env(const hm_recog_env *ev, const char *reading,
+                       hm_recog_info *out) {
     if (out) { memset(out, 0, sizeof *out); out->source_kind = "other"; }
-    if (!l || !reading || !*reading || !recognition_ensure_latin(l)) return 0;
-    hm_cand_data *d = l->ctx->cand;
+    if (!ev || !ev->d || !reading || !*reading) return 0;
+    hm_cand_data *d = ev->d;
     char *low = strdup0(reading);
     if (!low) return 0;
     for (char *q = low; *q; q++) if (*q >= 'A' && *q <= 'Z') *q = (char)(*q - 'A' + 'a');
-    /* symbol-prefixed command form */
     if (d->rules.nsymbol_prefixes) {
         for (int i = 0; i < d->rules.nsymbol_prefixes; i++) {
             char pref = d->rules.symbol_prefixes[i][0];
@@ -2391,17 +2525,16 @@ int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading,
             if (n < d->rules.symbol_min || n > d->rules.symbol_max) { free(low); return 0; }
             const char *kind = NULL;
             int ok = 0;
-            if (d->rules.sym_allow_user && l->english &&
-                hm_wordset_is_user_overlay(l->english) &&
-                hm_wordset_has_local(l->english, suf)) ok = 1;
+            if (d->rules.sym_allow_user && ev->english &&
+                hm_wordset_is_user_overlay(ev->english) &&
+                hm_wordset_has_local(ev->english, suf)) ok = 1;
             if (!ok && d->rules.sym_allow_command) {
                 int ei = lat_exact(d, suf);
                 if (ei >= 0 && (d->latin[ei].classes & 2)) ok = 1;
             }
             if (!ok && d->rules.sym_allow_dictionary) {
-                if (latin_exact_simple(d, l, suf, &kind) &&
+                if (latin_exact_simple_env(ev, suf, &kind, false) &&
                     kind && !strcmp(kind, "dictionary")) ok = 1;
-                /* command suffixes are also allowed if dictionary allows */
                 int ei = lat_exact(d, suf);
                 if (!ok && ei >= 0) ok = 1;
             }
@@ -2418,16 +2551,12 @@ int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading,
             return 0;
         }
     }
-    /* Shape gate: the declared word/command shapes (and their min/max lengths)
-     * decide whether the reading can be a Latin word/command at all. */
     if (!latin_shape_word(low, &d->rules) && !latin_shape_command(low, &d->rules)) {
         free(low);
         return 0;
     }
-    /* Source precedence (design §4.1): user > command > ending > compound >
-     * dictionary/lexicon. */
-    if (l && l->english && hm_wordset_is_user_overlay(l->english) &&
-        hm_wordset_has_local(l->english, low)) {
+    if (ev->english && hm_wordset_is_user_overlay(ev->english) &&
+        hm_wordset_has_local(ev->english, low)) {
         if (out) { out->recognized = true; out->sources = 32; out->source_kind = "user"; }
         free(low);
         return 1;
@@ -2438,13 +2567,12 @@ int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading,
         free(low);
         return 1;
     }
-    /* compound DP over 2..max_parts parts (before the dictionary table) */
     int len = (int)strlen(low);
     if (len <= d->rules.compound_max_len) {
         char parts[256];
         parts[0] = 0;
         bool first = false;
-        if (latin_compound_dp(d, l, low, 0, 0, parts, sizeof parts, &first)) {
+        if (latin_compound_dp_env(ev, low, 0, 0, parts, sizeof parts, &first)) {
             if (out) {
                 out->recognized = true;
                 out->sources = 8;
@@ -2455,14 +2583,13 @@ int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading,
             return 1;
         }
     }
-    hm_wordset *shared = hm_wordset_shared((hunmin_ctx *)l->ctx);
-    if (shared && hm_wordset_has(shared, low)) {
+    if (ev->shared && hm_wordset_has(ev->shared, low)) {
         if (out) { out->recognized = true; out->sources = 1; out->source_kind = "dictionary"; }
         free(low);
         return 1;
     }
-    if (l && l->english && !hm_wordset_is_user_overlay(l->english) &&
-        hm_wordset_has_local(l->english, low)) {
+    if (ev->english && !hm_wordset_is_user_overlay(ev->english) &&
+        hm_wordset_has_local(ev->english, low)) {
         if (out) { out->recognized = true; out->sources = 1; out->source_kind = "dictionary"; }
         free(low);
         return 1;
@@ -2476,26 +2603,29 @@ int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading,
     return 0;
 }
 
-int hm_recog_korean(const hunmin_buffered_preedit *l, const char *reading,
-                    hm_recog_info *out) {
+int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading,
+                   hm_recog_info *out) {
     if (out) { memset(out, 0, sizeof *out); out->source_kind = "other"; }
-    if (!l || !reading || !*reading || !recognition_ensure_ko(l)) return 0;
-    hm_cand_data *d = l->ctx->cand;
-    bool old_layout = false;
-    if (l->ctx && l->hangul_id) {
-        for (int i = 0; i < l->ctx->n; i++)
-            if (!strcmp(l->ctx->layouts[i].id, l->hangul_id))
-                old_layout = l->ctx->layouts[i].old_hangul_structural;
-    }
-    if (old_layout && has_archaic_jamo(reading)) {
-        int ok = hangul_valid_for(l, reading);
+    if (!l || !reading || !*reading || !recognition_ensure_latin(l)) return 0;
+    hm_recog_env ev;
+    recog_env_from_layer(&ev, l, true);
+    return hm_recog_latin_env(&ev, reading, out);
+}
+
+int hm_recog_korean_env(const hm_recog_env *ev, const char *reading,
+                        hm_recog_info *out) {
+    if (out) { memset(out, 0, sizeof *out); out->source_kind = "other"; }
+    if (!ev || !ev->d || !reading || !*reading) return 0;
+    hm_cand_data *d = ev->d;
+    if (ev->old_layout && has_archaic_jamo(reading)) {
+        int ok = ev->layer ? hangul_valid_for(ev->layer, reading) : 0;
         if (ok && out) { out->recognized = true; out->source_kind = "other"; out->sources = 16; }
         return ok;
     }
     char *nfc = normalize_nfc(reading);
     if (!nfc) return 0;
-    if (l->english && hm_wordset_is_user_overlay(l->english) &&
-        hm_wordset_has_local(l->english, nfc)) {
+    if (ev->english && hm_wordset_is_user_overlay(ev->english) &&
+        hm_wordset_has_local(ev->english, nfc)) {
         if (out) { out->recognized = true; out->source_kind = "user"; out->sources = 32; }
         free(nfc);
         return 1;
@@ -2516,11 +2646,9 @@ int hm_recog_korean(const hunmin_buffered_preedit *l, const char *reading,
         free(nfc);
         return 1;
     }
-    /* Bare ending/particle forms are suffixes, not standalone words: a match
-     * must decompose with a recognized stem (design §2.3). */
     char parts[256];
     parts[0] = 0;
-    if (ko_decompose(d, l, nfc, 0, parts, sizeof parts)) {
+    if (ko_decompose(ev, nfc, 0, parts, sizeof parts)) {
         if (out) {
             out->recognized = true;
             out->source_kind = "ending";
@@ -2531,7 +2659,7 @@ int hm_recog_korean(const hunmin_buffered_preedit *l, const char *reading,
         return 1;
     }
     char contracted[512];
-    if (ko_contraction_match(d, l, nfc, 0, contracted, sizeof contracted)) {
+    if (ko_contraction_match(ev, nfc, 0, contracted, sizeof contracted)) {
         if (out) {
             out->recognized = true;
             out->source_kind = "ending";
@@ -2541,11 +2669,9 @@ int hm_recog_korean(const hunmin_buffered_preedit *l, const char *reading,
         free(nfc);
         return 1;
     }
-    /* Multi-word eojeol segmentation applies only in the Latin/English layer
-     * so Hangul-mode Latin switch cases remain one-sided (ReqMode8). */
-    if (!l->hangul_mode) {
+    if (!ev->hangul_mode) {
         parts[0] = 0;
-        if (ko_segment(d, l, nfc, parts, sizeof parts)) {
+        if (ko_segment(ev, nfc, parts, sizeof parts)) {
             if (out) {
                 out->recognized = true;
                 out->source_kind = "compound";
@@ -2558,6 +2684,15 @@ int hm_recog_korean(const hunmin_buffered_preedit *l, const char *reading,
     }
     free(nfc);
     return 0;
+}
+
+int hm_recog_korean(const hunmin_buffered_preedit *l, const char *reading,
+                    hm_recog_info *out) {
+    if (out) { memset(out, 0, sizeof *out); out->source_kind = "other"; }
+    if (!l || !reading || !*reading || !recognition_ensure_ko(l)) return 0;
+    hm_recog_env ev;
+    recog_env_from_layer(&ev, l, false);
+    return hm_recog_korean_env(&ev, reading, out);
 }
 
 void hm_recognition_rules_symbol_prefixes(const hunmin_buffered_preedit *l,
@@ -2614,6 +2749,14 @@ typedef struct {
     unsigned guard;
 } pool_item;
 
+struct hunmin_mixed_request;
+struct hunmin_mixed_stage;
+struct hm_prepared_view;
+static void mixed_request_do_cancel(struct hunmin_mixed_request *req);
+static void mixed_request_do_release(struct hunmin_mixed_request *req);
+static void mixed_view_cached_release(struct hm_prepared_view *v);
+static void mixed_view_prewarm(hunmin_buffered_preedit *l);
+
 struct cand_entry {
     uint32_t word_id; /* UINT32_MAX for virtual Latin/ending entries */
     char *text_nfd;
@@ -2654,6 +2797,10 @@ struct hm_cand_layer {
     int count;
     unsigned list_gen;
     unsigned list_guard;
+    uint64_t display_epoch;   /* #339 valid-list display epoch (choose_at) */
+    uint64_t mixed_job_seq;   /* #339 job sequence owning the current snapshot */
+    struct hunmin_mixed_request *mixed_req; /* retained reference; NULL when none */
+    struct hm_prepared_view *mixed_view; /* cached immutable prepared-data view */
     double margin;
     double margin_offset;
     struct cand_entry entries[16];
@@ -2663,6 +2810,17 @@ struct hm_cand_layer {
     void (*prov_detach)(void *, hunmin_buffered_preedit *);
     void *prov_detach_user;
 };
+
+static void layer_mixed_clear(hm_cand_layer *c) {
+    if (!c) return;
+    struct hunmin_mixed_request *r = c->mixed_req;
+    c->mixed_req = NULL;
+    c->mixed_job_seq++;
+    if (r) {
+        mixed_request_do_cancel(r);
+        mixed_request_do_release(r);
+    }
+}
 
 static bool layer_buf_reserve(char **p, size_t *cap, size_t need) {
     if (need <= *cap) return true;
@@ -2691,8 +2849,20 @@ void hm_cand_clear_list(hunmin_buffered_preedit *l) {
     clear_entries(l->cand);
 }
 
+/* Owner-thread hook when the layer user dictionary changes: a new prepared
+ * view must be built for later requests; an already-created snapshot keeps its
+ * retained immutable view reference. */
+void hm_cand_on_user_words_changed(hunmin_buffered_preedit *l) {
+    if (!l || !l->cand) return;
+    if (l->cand->mixed_view) {
+        mixed_view_cached_release(l->cand->mixed_view);
+        l->cand->mixed_view = NULL;
+    }
+}
+
 void hm_cand_invalidate(hunmin_buffered_preedit *l) {
     if (!l || !l->cand) return;
+    layer_mixed_clear(l->cand);
     l->cand->gen++;
     l->cand->count = 0;
     l->cand->list_gen = 0;
@@ -2760,6 +2930,11 @@ void hm_cand_layer_free(hunmin_buffered_preedit *l) {
     c->prov_detach_user = NULL;
     hm_prov_lock_release(&c->prov_lock);
     if (detach_cb) detach_cb(detach_user, l);
+    layer_mixed_clear(c);
+    if (c->mixed_view) {
+        mixed_view_cached_release(c->mixed_view);
+        c->mixed_view = NULL;
+    }
     clear_entries(c);
     for (int i = 0; i < 16; i++) { free(c->entries[i].text_nfd); c->entries[i].text_nfd = NULL; }
     free(c->wkeys);
@@ -3416,7 +3591,9 @@ int hunmin_buffered_preedit_candidate_prepare(hunmin_buffered_preedit *l) {
     if (!l || !l->cand) return 0;
     hm_cand_data *d = cand_data_ensure(l->ctx);
     if (!d) return 0;
-    return pair_ready(l, d, NULL, NULL, NULL) ? 1 : 0;
+    int ok = pair_ready(l, d, NULL, NULL, NULL) ? 1 : 0;
+    if (ok) mixed_view_prewarm(l);
+    return ok;
 }
 
 int hunmin_ctx_candidate_prepare(hunmin_ctx *ctx, const char *surface, const char *layout) {
@@ -4085,10 +4262,11 @@ static bool latin_is_adj(const recog_rules *ru, char a, char b) {
     return false;
 }
 
-static int latin_token_count(const hm_cand_data *d, const hunmin_buffered_preedit *l,
-                             const char *tok, int *source_out) {
-    if (l && l->english && hm_wordset_is_user_overlay(l->english) &&
-        hm_wordset_has_local(l->english, tok)) {
+static int latin_token_count_env(const hm_recog_env *ev, const char *tok,
+                                 int *source_out) {
+    const hm_cand_data *d = ev->d;
+    if (ev->english && hm_wordset_is_user_overlay(ev->english) &&
+        hm_wordset_has_local(ev->english, tok)) {
         if (source_out) *source_out = SRCK_USER;
         return 1;
     }
@@ -4098,13 +4276,12 @@ static int latin_token_count(const hm_cand_data *d, const hunmin_buffered_preedi
         if (source_out) *source_out = SRCK_COMMAND;
         return (int)d->latin[ei].count;
     }
-    hm_wordset *shared = hm_wordset_shared((hunmin_ctx *)l->ctx);
-    if (shared && hm_wordset_has(shared, tok)) {
+    if (ev->shared && hm_wordset_has(ev->shared, tok)) {
         if (source_out) *source_out = SRCK_DICTIONARY;
         return ei >= 0 ? (int)d->latin[ei].count : 1;
     }
-    if (l && l->english && !hm_wordset_is_user_overlay(l->english) &&
-        hm_wordset_has_local(l->english, tok)) {
+    if (ev->english && !hm_wordset_is_user_overlay(ev->english) &&
+        hm_wordset_has_local(ev->english, tok)) {
         if (source_out) *source_out = SRCK_DICTIONARY;
         return ei >= 0 ? (int)d->latin[ei].count : 1;
     }
@@ -4113,6 +4290,16 @@ static int latin_token_count(const hm_cand_data *d, const hunmin_buffered_preedi
         return (int)d->latin[ei].count;
     }
     return 0;
+}
+
+static int latin_token_count(const hm_cand_data *d, const hunmin_buffered_preedit *l,
+                             const char *tok, int *source_out) {
+    hm_recog_env ev;
+    memset(&ev, 0, sizeof ev);
+    ev.d = d;
+    ev.shared = l && l->ctx ? hm_wordset_shared((hunmin_ctx *)l->ctx) : NULL;
+    ev.english = l ? l->english : NULL;
+    return latin_token_count_env(&ev, tok, source_out);
 }
 
 static void latin_prefix_add_token(cand_vec *v, const hunmin_buffered_preedit *l,
@@ -4491,7 +4678,7 @@ static void latin_pool_build(cand_vec *v, const hm_cand_data *d,
             memcpy(first, reading_lower, (size_t)cut);
             first[cut] = 0;
             const char *kind = NULL;
-            if (!latin_exact_simple(d, l, first, &kind)) continue;
+            if (!latin_compound_part(d, l, first, &kind)) continue;
             const char *rest = reading_lower + cut;
             int src = SRCK_OTHER;
             if (!latin_token_count(d, l, rest, &src) &&
@@ -4770,62 +4957,397 @@ static void mixed_copy_fields(cand_item *dst, const cand_item *src) {
     dst->sort_freq = src->sort_freq;
 }
 
-/* Mixed Latin stem + Korean particle candidate pool (#339,
- * DESIGN-MIXED-STEM-PARTICLE). Runs only in the Latin composing layer under
- * autoswitch ON, on the bounded raw key log already validated by refresh_latin.
- * Every split index counts toward max_splits before any skip/replay. */
-static void mixed_pool_build(cand_vec *v, hm_cand_data *d,
-                             const hunmin_buffered_preedit *l,
-                             const char *latin_reading, const uint8_t *T, size_t N) {
-    if (!v || !d || !l || !l->cand) return;
-    if (!d->rules_ok || !d->latin_ok || !d->ko_ok) return;
-    if (!d->rules.mixed_present || !d->mixed_ranking_ok) return;
-    if (l->hangul_mode || !l->ic || !l->ic->autoswitch ||
-        l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) return;
-    if (N < 2 || N > CAND_MAX_WORD_KEYS_DEFAULT) return;
-    if (l->keylen / 2 != N) return;
+static bool text_has_delivered_prefix(const char *tx, const char *prefix, size_t plen);
+
+/* ------------------------------------------- deferred mixed (#339) */
+static void free_cloned_val(hm_val *v) {
+    if (!v) return;
+    if (v->cond) { hm_expr_free(v->cond); v->cond = NULL; }
+    if (v->then) { free_cloned_val(v->then); free(v->then); v->then = NULL; }
+    if (v->els) { free_cloned_val(v->els); free(v->els); v->els = NULL; }
+    free(v->seq);
+    v->seq = NULL;
+    v->seqlen = 0;
+}
+
+static bool clone_val(const hm_val *src, hm_val *dst) {
+    memset(dst, 0, sizeof *dst);
+    dst->kind = src->kind;
+    dst->g = src->g;
+    dst->variant = src->variant;
+    dst->code = src->code;
+    if (src->cond) {
+        dst->cond = hm_expr_clone(src->cond);
+        if (!dst->cond) return false;
+    }
+    if (src->then) {
+        dst->then = calloc(1, sizeof *dst->then);
+        if (!dst->then || !clone_val(src->then, dst->then)) return false;
+    }
+    if (src->els) {
+        dst->els = calloc(1, sizeof *dst->els);
+        if (!dst->els || !clone_val(src->els, dst->els)) return false;
+    }
+    if (src->seq && src->seqlen) {
+        dst->seq = malloc(src->seqlen * sizeof *dst->seq);
+        if (!dst->seq) return false;
+        memcpy(dst->seq, src->seq, src->seqlen * sizeof *dst->seq);
+        dst->seqlen = src->seqlen;
+    }
+    return true;
+}
+
+static void free_cloned_layout(hm_layout *L) {
+    if (!L) return;
+    for (int i = 0; i < 128; i++) free_cloned_val(&L->keys[i]);
+    free(L->combo);
+    free(L);
+}
+
+static hm_layout *clone_layout(const hm_layout *src) {
+    if (!src) return NULL;
+    hm_layout *dst = calloc(1, sizeof *dst);
+    if (!dst) return NULL;
+    memcpy(dst, src, sizeof *dst);
+    dst->combo = NULL;
+    dst->ncombo = 0;
+    for (int i = 0; i < 128; i++) {
+        memset(&dst->keys[i], 0, sizeof dst->keys[i]);
+        if (!clone_val(&src->keys[i], &dst->keys[i])) {
+            free_cloned_layout(dst);
+            return NULL;
+        }
+    }
+    if (src->ncombo) {
+        dst->combo = malloc(src->ncombo * sizeof *dst->combo);
+        if (!dst->combo) { free_cloned_layout(dst); return NULL; }
+        memcpy(dst->combo, src->combo, src->ncombo * sizeof *dst->combo);
+        dst->ncombo = src->ncombo;
+    }
+    return dst;
+}
+
+struct hm_prepared_view {
+    int refs;
+    hm_cand_data *d;        /* retained */
+    hm_wordset *shared;     /* retained shipped en-US */
+    hm_wordset *english;    /* retained layer wordset (user overlay) */
+    hm_layout *latin_layout;
+    hm_layout *hangul_layout;
+    int hangul_old_layout;
+    char latin_id[64];
+    char hangul_id[64];
+};
+typedef struct hm_prepared_view hm_prepared_view;
+
+static int view_ref_inc(hm_prepared_view *v) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return (int)_InterlockedIncrement((volatile long *)&v->refs);
+#else
+    return __atomic_add_fetch(&v->refs, 1, __ATOMIC_RELAXED);
+#endif
+}
+static int view_ref_dec(hm_prepared_view *v) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return (int)_InterlockedDecrement((volatile long *)&v->refs);
+#else
+    return __atomic_sub_fetch(&v->refs, 1, __ATOMIC_ACQ_REL);
+#endif
+}
+static void view_retain(hm_prepared_view *v) {
+    if (v) (void)view_ref_inc(v);
+}
+static void view_release(hm_prepared_view *v) {
+    if (!v) return;
+    if (view_ref_dec(v) > 0) return;
+    if (v->d) hm_cand_data_free(v->d);
+    if (v->shared) hm_wordset_free(v->shared);
+    if (v->english) hm_wordset_free(v->english);
+    free_cloned_layout(v->latin_layout);
+    free_cloned_layout(v->hangul_layout);
+    free(v);
+}
+static void mixed_view_cached_release(struct hm_prepared_view *v) {
+    view_release(v);
+}
+
+static hm_prepared_view *view_from_layer(const hunmin_buffered_preedit *l) {
+    if (!l || !l->ctx || !l->ctx->cand || l->ctx->cand->state != 1) return NULL;
     const hm_layout *LL = l->latin_id ? find_layout(l->ctx, l->latin_id) : NULL;
     const hm_layout *HL = l->hangul_id ? find_layout(l->ctx, l->hangul_id) : NULL;
-    if (!LL || !HL) return;
+    if (!LL || !HL) return NULL;
+    hm_prepared_view *v = calloc(1, sizeof *v);
+    if (!v) return NULL;
+    v->refs = 1;
+    v->d = cand_data_retain(l->ctx->cand);
+    v->shared = hm_wordset_shared((hunmin_ctx *)l->ctx);
+    if (v->shared) hm_wordset_retain(v->shared);
+    v->english = l->english;
+    if (v->english) hm_wordset_retain(v->english);
+    v->latin_layout = clone_layout(LL);
+    v->hangul_layout = clone_layout(HL);
+    v->hangul_old_layout = HL->old_hangul_structural ? 1 : 0;
+    snprintf(v->latin_id, sizeof v->latin_id, "%s", l->latin_id ? l->latin_id : "");
+    snprintf(v->hangul_id, sizeof v->hangul_id, "%s", l->hangul_id ? l->hangul_id : "");
+    if (!v->latin_layout || !v->hangul_layout) {
+        view_release(v);
+        return NULL;
+    }
+    return v;
+}
+
+static void mixed_view_prewarm(hunmin_buffered_preedit *l) {
+    if (!l || !l->cand || !l->ctx || !l->ctx->cand) return;
+    hm_cand_data *d = l->ctx->cand;
+    if (d->state != 1 || !d->rules_ok || !d->latin_ok || !d->ko_ok ||
+        !d->rules.mixed_present || !d->mixed_ranking_ok)
+        return;
+    if (l->cand->mixed_view) return;
+    hm_prepared_view *v = view_from_layer(l);
+    if (v) l->cand->mixed_view = v; /* layer owns refs=1 */
+}
+
+static void view_env(const hm_prepared_view *v, hm_recog_env *ev) {
+    memset(ev, 0, sizeof *ev);
+    ev->d = v->d;
+    ev->shared = v->shared;
+    ev->english = v->english;
+    ev->hangul_mode = false; /* mixed runs only in the Latin composing layer */
+    ev->old_layout = v->hangul_old_layout != 0;
+    ev->layer = NULL;
+}
+
+struct hunmin_mixed_request {
+    int refs; /* atomic */
+    int cancelled; /* atomic */
+    int completed;
+    uint64_t request_seq;
+    uint64_t layer_generation;
+    int surface;
+    int N;
+    uint8_t keys[64];
+    uint32_t raw[128];
+    char latin_reading[1024];
+    char prefix[1024];
+    size_t prefix_len;
+    int max_suffix_len;
+    int max_evals;
+    int next_suffix_len;
+    int evaluated_total;
+    cand_vec accumulated;
+    hm_prepared_view *view;
+};
+
+static int mixed_req_ref_inc(struct hunmin_mixed_request *r) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return (int)_InterlockedIncrement((volatile long *)&r->refs);
+#else
+    return __atomic_add_fetch(&r->refs, 1, __ATOMIC_RELAXED);
+#endif
+}
+static int mixed_req_ref_dec(struct hunmin_mixed_request *r) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return (int)_InterlockedDecrement((volatile long *)&r->refs);
+#else
+    return __atomic_sub_fetch(&r->refs, 1, __ATOMIC_ACQ_REL);
+#endif
+}
+static int mixed_req_is_cancelled(const struct hunmin_mixed_request *r) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    return _InterlockedCompareExchange((volatile long *)&r->cancelled, 0, 0) != 0;
+#else
+    return __atomic_load_n(&r->cancelled, __ATOMIC_ACQUIRE) != 0;
+#endif
+}
+static void mixed_req_set_cancelled(struct hunmin_mixed_request *r) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    _InterlockedExchange((volatile long *)&r->cancelled, 1);
+#else
+    __atomic_store_n(&r->cancelled, 1, __ATOMIC_RELEASE);
+#endif
+}
+static void mixed_request_do_cancel(struct hunmin_mixed_request *req) {
+    if (req) mixed_req_set_cancelled(req);
+}
+static void mixed_request_do_release(struct hunmin_mixed_request *req) {
+    if (!req) return;
+    if (mixed_req_ref_dec(req) > 0) return;
+    cand_vec_free(&req->accumulated);
+    if (req->view) view_release(req->view);
+    free(req);
+}
+static void mixed_request_retain(struct hunmin_mixed_request *req) {
+    if (req) (void)mixed_req_ref_inc(req);
+}
+
+/* Create a bounded immutable request snapshot on the owner thread. Requires
+ * data already prepared/loaded (no lazy load here; the worker never loads). */
+static struct hunmin_mixed_request *mixed_request_create(hunmin_buffered_preedit *l) {
+    if (!l || !l->cand || !l->ctx || !l->ic) return NULL;
+    hm_cand_layer *c = l->cand;
+    hm_cand_data *d = l->ctx->cand;
+    if (!d || d->state != 1 || !d->rules_ok || !d->latin_ok || !d->ko_ok) return NULL;
+    if (!d->rules.mixed_present || !d->mixed_ranking_ok) return NULL;
+    if (l->hangul_mode || !l->ic->autoswitch ||
+        l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) return NULL;
+    if (c->suspended || c->keys_bad || l->keys_unreliable) return NULL;
+    size_t N = c->nwkeys;
+    if (N < 2 || N > CAND_MAX_WORD_KEYS_DEFAULT || l->keylen / 2 != N) return NULL;
+    if ((int)N < d->rules.mixed_min_typed_keys) return NULL;
+    int max_suffix = d->rules.mixed_max_suffix_keys;
+    if (max_suffix > (int)N - 1) max_suffix = (int)N - 1;
+    int max_evals = d->rules.mixed_max_splits;
+    if (max_evals > max_suffix) max_evals = max_suffix;
+    if (max_suffix < 1 || max_evals < 1) return NULL;
+    struct hunmin_mixed_request *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->refs = 1;
+    r->N = (int)N;
+    r->surface = c->surface;
+    r->max_suffix_len = max_suffix;
+    r->max_evals = max_evals;
+    r->next_suffix_len = 1;
+    r->evaluated_total = 0;
+    memcpy(r->keys, c->wkeys, N);
+    memcpy(r->raw, l->keys, N * 2 * sizeof(uint32_t));
+    const char *tw = hunmin_buffered_preedit_candidate_typed_word(l);
+    if (!tw) tw = "";
+    if (strlen(tw) >= sizeof r->latin_reading) { free(r); return NULL; }
+    size_t ti = 0;
+    for (; tw[ti] && ti + 1 < sizeof r->latin_reading; ti++)
+        r->latin_reading[ti] = (tw[ti] >= 'A' && tw[ti] <= 'Z')
+                                   ? (char)(tw[ti] - 'A' + 'a') : tw[ti];
+    r->latin_reading[ti] = 0;
+    if (c->prefix_len && c->prefix) {
+        if (c->prefix_len >= sizeof r->prefix) { free(r); return NULL; }
+        memcpy(r->prefix, c->prefix, c->prefix_len);
+        r->prefix[c->prefix_len] = 0;
+        r->prefix_len = c->prefix_len;
+    }
+    hm_prepared_view *v = c->mixed_view;
+    if (v) {
+        const char *lid = l->latin_id ? l->latin_id : "";
+        const char *hid = l->hangul_id ? l->hangul_id : "";
+        if (v->d != d || v->english != l->english ||
+            strcmp(v->latin_id, lid) != 0 || strcmp(v->hangul_id, hid) != 0 ||
+            (l->ctx && v->shared != l->ctx->english_shared)) {
+            view_release(v);
+            c->mixed_view = NULL;
+            v = NULL;
+        }
+    }
+    if (!v) {
+        v = view_from_layer(l);
+        if (!v) { free(r); return NULL; }
+        c->mixed_view = v; /* layer owns cached reference (refs=1) */
+        view_retain(v);
+    } else {
+        view_retain(v);
+    }
+    r->view = v;
+    return r;
+}
+
+static void mixed_request_install_layer(hunmin_buffered_preedit *l,
+                                        struct hunmin_mixed_request *req) {
+    if (!l || !l->cand || !req) return;
+    hm_cand_layer *c = l->cand;
+    if (c->mixed_req) {
+        struct hunmin_mixed_request *old = c->mixed_req;
+        c->mixed_req = NULL;
+        mixed_request_do_cancel(old);
+        mixed_request_do_release(old);
+    }
+    c->mixed_job_seq++;
+    req->request_seq = c->mixed_job_seq;
+    req->layer_generation = c->gen;
+    req->surface = c->surface;
+    mixed_request_retain(req);
+    c->mixed_req = req;
+}
+
+static int mixed_request_compute_internal(struct hunmin_mixed_request *req,
+                                          int max_splits);
+
+/* Auto-schedule from candidate_refresh after the owner-thread gate passes. */
+static void mixed_auto_schedule(hunmin_buffered_preedit *l) {
+    if (!l || !l->cand) return;
+    struct hunmin_mixed_request *r = mixed_request_create(l);
+    if (!r) return;
+    mixed_request_install_layer(l, r);
+    mixed_request_do_release(r); /* layer holds its own retained reference */
+}
+
+/* Worker read-only compute over request + immutable data view. */
+static int mixed_request_compute_internal(struct hunmin_mixed_request *req,
+                                          int max_splits) {
+    if (!req) return 0;
+    if (mixed_req_is_cancelled(req)) return 0;
+    if (req->completed) return 2;
+    const hm_prepared_view *v = req->view;
+    if (!v || !v->d) return 0;
+    hm_cand_data *d = v->d;
+    hm_recog_env env;
+    view_env(v, &env);
     if (d->rules.mixed_suppress_whole) {
         hm_recog_info info;
-        if (hm_recog_latin(l, latin_reading, &info) && info.recognized) return;
-        char *wk = replay_key_slice_alloc(l, l->hangul_id, 0, N);
+        if (hm_recog_latin_env(&env, req->latin_reading, &info) && info.recognized) {
+            req->completed = 1;
+            return 2;
+        }
+        char *wk = hm_ic_replay_layout_slice(v->hangul_layout, req->raw, 0,
+                                             (size_t)req->N);
         bool whole_ko = false;
         if (wk && *wk) {
             char *wn = normalize_nfc(wk);
             if (wn) {
-                if (hm_recog_korean(l, wn, &info) && info.recognized)
+                if (hm_recog_korean_env(&env, wn, &info) && info.recognized)
                     whole_ko = true;
                 free(wn);
             }
         }
         free(wk);
-        if (whole_ko) return;
+        if (whole_ko) {
+            req->completed = 1;
+            return 2;
+        }
     }
-    int max_suffix = d->rules.mixed_max_suffix_keys;
-    if (max_suffix > (int)N - 1) max_suffix = (int)N - 1;
-    cand_vec mv = {0};
-    int evaluated = 0;
-    for (int suffix_len = 1; suffix_len <= max_suffix; suffix_len++) {
-        if (evaluated >= d->rules.mixed_max_splits) break;
-        size_t k = N - (size_t)suffix_len;
-        evaluated++; /* every evaluated split index counts toward max_splits */
+    int budget = d->rules.mixed_deferred_max_splits_per_call;
+    if (budget < 1) budget = 1;
+    if (max_splits > 0 && max_splits < budget) budget = max_splits;
+    if (max_splits <= 0) budget = 0;
+    int remaining = req->max_evals - req->evaluated_total;
+    if (budget > remaining) budget = remaining;
+    if (budget < 0) budget = 0;
+    int this_call = 0;
+    while (!mixed_req_is_cancelled(req) && !req->completed &&
+           this_call < budget) {
+        int suffix_len = req->next_suffix_len;
+        req->next_suffix_len++;
+        req->evaluated_total++;
+        this_call++;
+        size_t k = (size_t)req->N - (size_t)suffix_len;
+        if (k == 0) continue;
         bool keys_ok = true;
         for (size_t i = 0; i < k; i++)
-            if (!layout_has_key_id(LL, (char)(T[i] & 0x7f))) { keys_ok = false; break; }
+            if (!layout_has_key_id(v->latin_layout, (char)(req->keys[i] & 0x7f))) {
+                keys_ok = false; break;
+            }
         if (keys_ok)
-            for (size_t i = k; i < N; i++)
-                if (!layout_has_key_id(HL, (char)(T[i] & 0x7f))) { keys_ok = false; break; }
+            for (size_t i = k; i < (size_t)req->N; i++)
+                if (!layout_has_key_id(v->hangul_layout,
+                                       (char)(req->keys[i] & 0x7f))) {
+                    keys_ok = false; break;
+                }
         if (!keys_ok) continue;
-        char *stem = replay_key_slice_alloc(l, l->latin_id, 0, k);
+        char *stem = hm_ic_replay_layout_slice(v->latin_layout, req->raw, 0, k);
         if (!stem) continue;
         for (char *q = stem; *q; q++)
             if (*q >= 'A' && *q <= 'Z') *q = (char)(*q - 'A' + 'a');
         int stem_chars = utf8_char_count(stem);
         if (stem_chars < d->rules.mixed_min_stem_len) { free(stem); continue; }
         hm_recog_info sinfo;
-        if (!hm_recog_latin(l, stem, &sinfo) || !sinfo.recognized) {
+        if (!hm_recog_latin_env(&env, stem, &sinfo) || !sinfo.recognized) {
             free(stem);
             continue;
         }
@@ -4834,25 +5356,22 @@ static void mixed_pool_build(cand_vec *v, hm_cand_data *d,
             free(stem);
             continue;
         }
-        char *part = replay_key_slice_alloc(l, l->hangul_id, k, (size_t)suffix_len);
+        char *part = hm_ic_replay_layout_slice(v->hangul_layout, req->raw, k,
+                                               (size_t)suffix_len);
         if (!part) { free(stem); continue; }
         char *pnfc = normalize_nfc(part);
         free(part);
         if (!pnfc) { free(stem); continue; }
-        uint32_t *pcps = NULL;
-        size_t pn = 0;
+        uint32_t *pcps = NULL; size_t pn = 0;
         bool pvalid = normalize_syllables(pnfc, &pcps, &pn) && pn > 0 &&
                       (int)pn <= d->rules.ko_max_ending_len;
         free(pcps);
         if (!pvalid) { free(pnfc); free(stem); continue; }
         uint32_t particle_count = 0;
-        const ko_end *row = particle_row_find(d, pnfc, d->rules.mixed_class_mask,
+        const ko_end *row = particle_row_find(d, pnfc,
+                                              d->rules.mixed_class_mask,
                                               &particle_count);
-        if (!row) {
-            free(pnfc);
-            free(stem);
-            continue;
-        }
+        if (!row) { free(pnfc); free(stem); continue; }
         char *pnfd = word_to_nfd(pnfc);
         free(pnfc);
         if (!pnfd) { free(stem); continue; }
@@ -4865,7 +5384,7 @@ static void mixed_pool_build(cand_vec *v, hm_cand_data *d,
                 }
         }
         int src_tmp = SRCK_OTHER;
-        int stem_count = latin_token_count(d, l, count_tok, &src_tmp);
+        int stem_count = latin_token_count_env(&env, count_tok, &src_tmp);
         if (stem_count <= 0) stem_count = 1;
         size_t sl = strlen(stem), pl = strlen(pnfd);
         char *text = malloc(sl + pl + 1);
@@ -4875,8 +5394,9 @@ static void mixed_pool_build(cand_vec *v, hm_cand_data *d,
         text[sl + pl] = 0;
         free(pnfd);
         free(stem);
-        double freq = log(1.0 + sqrt((double)stem_count * (double)particle_count));
-        cand_item *old = cand_vec_find(&mv, text, LANG_LATIN);
+        double freq = log(1.0 + sqrt((double)stem_count *
+                                     (double)particle_count));
+        cand_item *old = cand_vec_find(&req->accumulated, text, LANG_LATIN);
         if (old) {
             int np = source_precedence(stem_src);
             int op = source_precedence(old->stem_source);
@@ -4885,12 +5405,11 @@ static void mixed_pool_build(cand_vec *v, hm_cand_data *d,
                 old->mixed_allow = row->allow;
                 old->mixed_cond = row->cond;
                 old->frequency = freq;
-                old->score = latin_item_score(d, l->cand->surface, old);
                 old->sort_freq = freq;
             }
             free(text);
         } else {
-            cand_item *it = cand_vec_add(&mv, text, LANG_LATIN);
+            cand_item *it = cand_vec_add(&req->accumulated, text, LANG_LATIN);
             free(text);
             if (it) {
                 it->kind = KIND_COMPLETION;
@@ -4907,39 +5426,466 @@ static void mixed_pool_build(cand_vec *v, hm_cand_data *d,
                 it->mixed_cond = row->cond;
                 it->frequency = freq;
                 it->sort_freq = freq;
-                it->score = latin_item_score(d, l->cand->surface, it);
             }
         }
     }
-    if (mv.n > 0) {
-        cand_item **arr = malloc((size_t)mv.n * sizeof *arr);
-        if (arr) {
-            for (int i = 0; i < mv.n; i++) arr[i] = &mv.items[i];
-            qsort(arr, (size_t)mv.n, sizeof *arr, cand_item_cmp);
-            int max_cand = d->rules.mixed_max_candidates;
-            int keep = mv.n < max_cand ? mv.n : max_cand;
-            for (int i = 0; i < keep; i++) {
-                const cand_item *m = arr[i];
-                cand_item *ex = cand_vec_find(v, m->text, m->language);
-                bool take = true;
-                if (ex) {
-                    int np = source_precedence(m->source_kind);
-                    int op = source_precedence(ex->source_kind);
-                    if (np < op || (np == op && m->score <= ex->score))
-                        take = false;
-                }
-                if (!take) continue;
-                if (ex) {
-                    mixed_copy_fields(ex, m);
-                } else {
-                    cand_item *it = cand_vec_add(v, m->text, m->language);
-                    if (it) mixed_copy_fields(it, m);
-                }
-            }
-            free(arr);
-        }
+    if (req->next_suffix_len > req->max_suffix_len ||
+        req->evaluated_total >= req->max_evals)
+        req->completed = 1;
+    if (mixed_req_is_cancelled(req)) return 0;
+    return req->completed ? 2 : 1;
+}
+
+struct hunmin_mixed_stage {
+    hunmin_buffered_preedit *owner;
+    struct hunmin_mixed_request *req;
+    uint64_t next_epoch;
+    uint64_t prepared_generation;
+    int count;
+    int list_guard;
+    int shown_max;
+    int show_exact;
+    double margin;
+    double margin_offset;
+    int committed;
+    struct cand_entry entries[16];
+};
+
+static void stage_free_entries(struct hunmin_mixed_stage *st) {
+    if (!st) return;
+    for (int i = 0; i < st->count && i < 16; i++) {
+        free(st->entries[i].text_nfd);
+        st->entries[i].text_nfd = NULL;
     }
-    cand_vec_free(&mv);
+    st->count = 0;
+}
+
+static int mixed_floor_allows(const hm_cand_data *d, int surface,
+                              const cand_item *it) {
+    if (it->source_kind != SRCK_MIXED) return 1;
+    if (!d->latin_has[surface][KIND_COMPLETION]) return 1;
+    const rank_profile *pf = &d->latin_prof[surface][KIND_COMPLETION];
+    if (!pf->mixed_display_present) return 1;
+    return it->score >= pf->mixed_display_min_score;
+}
+
+static bool mixed_snapshot_matches(const hunmin_buffered_preedit *l,
+                                   const struct hunmin_mixed_request *req) {
+    if (!l || !l->cand || !l->ic || !req) return false;
+    const hm_cand_layer *c = l->cand;
+    if (c->mixed_req != req) return false;
+    if (mixed_req_is_cancelled(req)) return false;
+    if (!req->completed) return false;
+    if (req->layer_generation != c->gen) return false;
+    if (req->request_seq != c->mixed_job_seq) return false;
+    if (l->hangul_mode || !l->ic->autoswitch ||
+        l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) return false;
+    if (c->suspended || c->keys_bad || l->keys_unreliable) return false;
+    if (req->N != (int)c->nwkeys || l->keylen != c->nwkeys * 2) return false;
+    if (memcmp(req->keys, c->wkeys, c->nwkeys) != 0) return false;
+    if (memcmp(req->raw, l->keys, c->nwkeys * 2 * sizeof(uint32_t)) != 0)
+        return false;
+    if (req->prefix_len != c->prefix_len) return false;
+    if (req->prefix_len &&
+        memcmp(req->prefix, c->prefix ? c->prefix : "", req->prefix_len) != 0)
+        return false;
+    return true;
+}
+
+static double mixed_conf_sc(double score) {
+    if (!isfinite(score)) return 0;
+    double x = score * 1000000.0;
+    if (x >= 2147483646.5) return 2147483647.0;
+    if (x <= -2147483647.5) return -2147483647.0;
+    return x >= 0.0 ? floor(x + 0.5) : ceil(x - 0.5);
+}
+
+static int stage_shown_indices(const struct hunmin_mixed_stage *st,
+                               int *out, int cap) {
+    int n = 0;
+    if (!st) return 0;
+    int smax = st->shown_max;
+    if (smax < 1) smax = 1;
+    if (smax > 8) smax = 8;
+    for (int i = 0; i < st->count && n < smax; i++) {
+        const struct cand_entry *e = &st->entries[i];
+        if (!st->show_exact &&
+            (e->guard & HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY))
+            continue;
+        if (out && n < cap) out[n] = i;
+        n++;
+    }
+    return n;
+}
+
+/* Owner-thread staged prepare: merges mixed with existing pools and allocates
+ * every fallible structure without mutating layer/list/generation/epoch. */
+static int mixed_prepare_publish_internal(hunmin_buffered_preedit *l,
+                                          struct hunmin_mixed_request *req,
+                                          struct hunmin_mixed_stage **out_staged) {
+    if (out_staged) *out_staged = NULL;
+    if (!l || !l->cand || !req) return 0;
+    hm_cand_layer *c = l->cand;
+    if (!mixed_snapshot_matches(l, req)) {
+        if (c->mixed_req == req && (mixed_req_is_cancelled(req) || !req->completed))
+            return 0;
+        if (c->mixed_req == req) layer_mixed_clear(c);
+        return 0;
+    }
+    if (req->accumulated.n <= 0) {
+        layer_mixed_clear(c);
+        return 0;
+    }
+    hm_cand_data *d = l->ctx ? l->ctx->cand : NULL;
+    if (!d || d->state != 1 || !d->rules_ok || !d->latin_ok || !d->ko_ok ||
+        !d->rules.mixed_present || !d->mixed_ranking_ok) {
+        layer_mixed_clear(c);
+        return 0;
+    }
+    cand_vec vec = {0};
+    /* reconstruct existing layer entries */
+    for (int i = 0; i < c->count; i++) {
+        const struct cand_entry *e = &c->entries[i];
+        if (!e->text_nfd) continue;
+        cand_item *it = cand_vec_add(&vec, e->text_nfd, e->language);
+        if (!it) { cand_vec_free(&vec); return 0; }
+        it->word_id = e->word_id;
+        it->source_kind = e->source_kind;
+        it->kind = e->kind;
+        it->cause = e->cause;
+        it->first_error = e->first_error;
+        it->guard = e->guard;
+        it->mixed_allow = e->mixed_allow;
+        it->mixed_cond = e->mixed_cond;
+        it->edit_cost = e->edit_cost;
+        it->frequency = e->frequency;
+        it->recent = e->recent;
+        it->context = e->context;
+        it->distance0 = e->distance0;
+        it->score = e->score;
+        it->sort_freq = e->frequency;
+        it->stem_source = e->source_kind;
+    }
+    /* score, floor-filter, sort and truncate mixed candidates to
+     * mixed.max_candidates before merging (dedupe by text/source/score) */
+    {
+        int max_mixed = d->rules.mixed_max_candidates;
+        cand_item **marr = NULL;
+        int mn = 0;
+        if (req->accumulated.n > 0) {
+            marr = malloc((size_t)req->accumulated.n * sizeof *marr);
+            if (!marr) { cand_vec_free(&vec); return 0; }
+            for (int i = 0; i < req->accumulated.n; i++) {
+                cand_item *m = &req->accumulated.items[i];
+                if (!m->text) continue;
+                m->recent = 0.0;
+                m->context = 0.0;
+                m->edit_cost = 0.0;
+                m->score = latin_item_score(d, c->surface, m);
+                m->sort_freq = m->frequency;
+                if (!mixed_floor_allows(d, c->surface, m)) continue;
+                marr[mn++] = m;
+            }
+            if (mn > 1) qsort(marr, (size_t)mn, sizeof *marr, cand_item_cmp);
+        }
+        int keep = mn < max_mixed ? mn : max_mixed;
+        for (int i = 0; i < keep; i++) {
+            cand_item *m = marr[i];
+            cand_item *ex = cand_vec_find(&vec, m->text, m->language);
+            if (ex) {
+                int np = source_precedence(m->source_kind);
+                int op = source_precedence(ex->source_kind);
+                if (np < op || (np == op && m->score <= ex->score)) continue;
+                mixed_copy_fields(ex, m);
+            } else {
+                cand_item *it = cand_vec_add(&vec, m->text, m->language);
+                if (!it) { free(marr); cand_vec_free(&vec); return 0; }
+                mixed_copy_fields(it, m);
+            }
+        }
+        free(marr);
+    }
+    /* delivered-prefix filter (UTF-8 byte prefix, same as refresh_latin) */
+    if (c->prefix_len > 0 && c->prefix) {
+        int keep = 0;
+        for (int i = 0; i < vec.n; i++) {
+            const char *tx = vec.items[i].text;
+            if (text_has_delivered_prefix(tx, c->prefix, c->prefix_len)) {
+                if (keep != i) vec.items[keep] = vec.items[i];
+                keep++;
+            } else {
+                free(vec.items[i].text);
+            }
+        }
+        vec.n = keep;
+    }
+    if (vec.n <= 0) { cand_vec_free(&vec); layer_mixed_clear(c); return 0; }
+    cand_item **arr = malloc((size_t)vec.n * sizeof *arr);
+    if (!arr) { cand_vec_free(&vec); return 0; }
+    for (int i = 0; i < vec.n; i++) arr[i] = &vec.items[i];
+    qsort(arr, (size_t)vec.n, sizeof *arr, cand_item_cmp);
+    double margin = NAN;
+    if (vec.n == 1) margin = INFINITY;
+    else margin = arr[0]->score - arr[1]->score;
+    if (c->min_margin_milli > 0 && vec.n >= 2 &&
+        margin * 1000.0 < (double)c->min_margin_milli) {
+        free(arr);
+        cand_vec_free(&vec);
+        layer_mixed_clear(c);
+        return 0;
+    }
+    struct hunmin_mixed_stage *st = calloc(1, sizeof *st);
+    if (!st) { free(arr); cand_vec_free(&vec); return 0; }
+    st->owner = l;
+    st->req = req;
+    st->prepared_generation = c->gen;
+    st->shown_max = c->shown_max;
+    st->show_exact = c->show_exact;
+    st->margin = margin;
+    st->margin_offset = 0.0;
+    st->next_epoch = c->display_epoch + 1;
+    if (st->next_epoch == 0) st->next_epoch = 1;
+    int max_n = c->max_n;
+    if (max_n < 1) max_n = 1;
+    if (max_n > 16) max_n = 16;
+    int out_n = 0;
+    for (int i = 0; i < vec.n && out_n < max_n; i++) {
+        cand_item *it = arr[i];
+        struct cand_entry *e = &st->entries[out_n];
+        memset(e, 0, sizeof *e);
+        e->word_id = it->word_id;
+        e->text_nfd = it->text;
+        it->text = NULL;
+        e->language = it->language;
+        e->source_kind = it->source_kind;
+        e->kind = it->kind;
+        e->cause = it->cause;
+        e->first_error = it->first_error;
+        e->guard = it->guard;
+        e->mixed_allow = it->mixed_allow;
+        e->mixed_cond = it->mixed_cond;
+        e->edit_cost = it->edit_cost;
+        e->frequency = it->frequency;
+        e->recent = it->recent;
+        e->context = it->context;
+        e->distance0 = it->distance0;
+        e->score = it->score;
+        out_n++;
+    }
+    st->count = out_n;
+    st->list_guard = 0;
+    if (out_n > 0 &&
+        (st->entries[0].guard & HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY))
+        st->list_guard |= HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ACTIVE;
+    free(arr);
+    cand_vec_free(&vec);
+    if (out_n <= 0) { free(st); layer_mixed_clear(c); return 0; }
+    if (out_staged) *out_staged = st;
+    else { stage_free_entries(st); free(st); }
+    return out_staged != NULL;
+}
+
+/* Public deferred mixed API (append-only). */
+uint64_t hunmin_buffered_preedit_candidate_list_generation(const hunmin_buffered_preedit *l) {
+    if (!l || !l->cand) return 0;
+    const hm_cand_layer *c = l->cand;
+    if (c->list_gen != c->gen || c->count <= 0 || c->suspended) return 0;
+    return c->display_epoch;
+}
+
+int hunmin_buffered_preedit_candidate_mixed_pending(const hunmin_buffered_preedit *l) {
+    if (!l || !l->cand || !l->ic) return 0;
+    const hm_cand_layer *c = l->cand;
+    if (!c->mixed_req) return 0;
+    if (l->hangul_mode || !l->ic->autoswitch ||
+        l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE ||
+        c->suspended || c->keys_bad || l->keys_unreliable) return 0;
+    if (mixed_req_is_cancelled(c->mixed_req)) return 0;
+    if (c->mixed_req->layer_generation != c->gen) return 0;
+    if (c->mixed_req->request_seq != c->mixed_job_seq) return 0;
+    return 1;
+}
+
+int hunmin_buffered_preedit_candidate_mixed_request_new(const hunmin_buffered_preedit *l,
+                                                        hunmin_mixed_request **out) {
+    if (out) *out = NULL;
+    if (!l || !out) return 0;
+    struct hunmin_mixed_request *r = mixed_request_create((hunmin_buffered_preedit *)l);
+    if (!r) return 0;
+    mixed_request_install_layer((hunmin_buffered_preedit *)l, r);
+    *out = r;
+    return 1;
+}
+
+int hunmin_buffered_preedit_candidate_mixed_request_compute(hunmin_mixed_request *req,
+                                                             int max_splits) {
+    return mixed_request_compute_internal(req, max_splits);
+}
+
+void hunmin_buffered_preedit_candidate_mixed_request_cancel(hunmin_mixed_request *req) {
+    mixed_request_do_cancel(req);
+}
+
+void hunmin_buffered_preedit_candidate_mixed_request_retain(hunmin_mixed_request *req) {
+    mixed_request_retain(req);
+}
+
+void hunmin_buffered_preedit_candidate_mixed_request_release(hunmin_mixed_request *req) {
+    mixed_request_do_release(req);
+}
+
+void hunmin_buffered_preedit_candidate_mixed_discard(hunmin_buffered_preedit *l) {
+    if (!l || !l->cand) return;
+    layer_mixed_clear(l->cand);
+}
+
+int hunmin_buffered_preedit_candidate_mixed_prepare_publish(hunmin_buffered_preedit *l,
+                                                            hunmin_mixed_request *req,
+                                                            hunmin_mixed_stage **out_staged) {
+    return mixed_prepare_publish_internal(l, req, out_staged);
+}
+
+uint64_t hunmin_buffered_preedit_candidate_mixed_commit_publish(hunmin_buffered_preedit *l,
+                                                                hunmin_mixed_stage *staged) {
+    if (!l || !l->cand || !staged || staged->committed) return 0;
+    hm_cand_layer *c = l->cand;
+    if (staged->owner != l || staged->prepared_generation != c->gen ||
+        c->mixed_req != staged->req) return 0;
+    if (l->hangul_mode || !l->ic || !l->ic->autoswitch ||
+        l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE || c->suspended)
+        return 0;
+    for (int i = 0; i < c->count; i++) {
+        free(c->entries[i].text_nfd);
+        c->entries[i].text_nfd = NULL;
+    }
+    int n = staged->count < 16 ? staged->count : 16;
+    for (int i = 0; i < n; i++) {
+        c->entries[i] = staged->entries[i];
+        staged->entries[i].text_nfd = NULL;
+    }
+    c->count = n;
+    c->list_guard = staged->list_guard;
+    c->margin = staged->margin;
+    c->margin_offset = staged->margin_offset;
+    c->gen++;
+    c->list_gen = c->gen;
+    c->display_epoch = staged->next_epoch;
+    if (c->display_epoch == 0) c->display_epoch = 1;
+    uint64_t epoch = c->display_epoch;
+    layer_mixed_clear(c);
+    staged->committed = 1;
+    staged->count = 0;
+    free(staged);
+    return epoch;
+}
+
+void hunmin_buffered_preedit_candidate_mixed_stage_discard(hunmin_mixed_stage *staged) {
+    if (!staged) return;
+    stage_free_entries(staged);
+    free(staged);
+}
+
+uint64_t hunmin_buffered_preedit_candidate_mixed_stage_list_generation(const hunmin_mixed_stage *staged) {
+    return staged && !staged->committed ? staged->next_epoch : 0;
+}
+int hunmin_buffered_preedit_candidate_mixed_stage_count(const hunmin_mixed_stage *staged) {
+    return staged && !staged->committed ? staged->count : 0;
+}
+int hunmin_buffered_preedit_candidate_mixed_stage_shown_count(const hunmin_mixed_stage *staged) {
+    return staged && !staged->committed ? stage_shown_indices(staged, NULL, 0) : 0;
+}
+int hunmin_buffered_preedit_candidate_mixed_stage_shown_index(const hunmin_mixed_stage *staged,
+                                                              int shown_rank) {
+    if (!staged || staged->committed || shown_rank < 0) return -1;
+    int idx[8];
+    int n = stage_shown_indices(staged, idx, 8);
+    if (shown_rank >= n) return -1;
+    return idx[shown_rank];
+}
+static const struct cand_entry *stage_entry(const hunmin_mixed_stage *staged, int i) {
+    if (!staged || staged->committed || i < 0 || i >= staged->count) return NULL;
+    return &staged->entries[i];
+}
+const char *hunmin_buffered_preedit_candidate_mixed_stage_text(const hunmin_mixed_stage *staged, int i) {
+    const struct cand_entry *e = stage_entry(staged, i);
+    return e && e->text_nfd ? e->text_nfd : "";
+}
+const char *hunmin_buffered_preedit_candidate_mixed_stage_kind(const hunmin_mixed_stage *staged, int i) {
+    const struct cand_entry *e = stage_entry(staged, i);
+    if (!e) return "";
+    return e->kind == KIND_COMPLETION ? "completion" : "correction";
+}
+const char *hunmin_buffered_preedit_candidate_mixed_stage_cause(const hunmin_mixed_stage *staged, int i) {
+    const struct cand_entry *e = stage_entry(staged, i);
+    return e ? cause_name(e->cause) : "";
+}
+int hunmin_buffered_preedit_candidate_mixed_stage_first_error(const hunmin_mixed_stage *staged, int i) {
+    const struct cand_entry *e = stage_entry(staged, i);
+    return e ? e->first_error : -1;
+}
+const char *hunmin_buffered_preedit_candidate_mixed_stage_language(const hunmin_mixed_stage *staged, int i) {
+    const struct cand_entry *e = stage_entry(staged, i);
+    if (!e) return "";
+    return e->language == LANG_LATIN ? "latin" : "hangul";
+}
+const char *hunmin_buffered_preedit_candidate_mixed_stage_source_kind(const hunmin_mixed_stage *staged, int i) {
+    const struct cand_entry *e = stage_entry(staged, i);
+    return e ? source_kind_name(e->source_kind) : "";
+}
+int hunmin_buffered_preedit_candidate_mixed_stage_opposite(const hunmin_mixed_stage *staged, int i) {
+    const struct cand_entry *e = stage_entry(staged, i);
+    if (!e) return -1;
+    return e->language != LANG_LATIN ? 1 : 0; /* mixed publish is Latin-layer only */
+}
+unsigned hunmin_buffered_preedit_candidate_mixed_stage_guard(const hunmin_mixed_stage *staged, int i) {
+    const struct cand_entry *e = stage_entry(staged, i);
+    return e ? e->guard : 0;
+}
+unsigned hunmin_buffered_preedit_candidate_mixed_stage_list_guard(const hunmin_mixed_stage *staged) {
+    return staged && !staged->committed ? (unsigned)staged->list_guard : 0;
+}
+double hunmin_buffered_preedit_candidate_mixed_stage_feature(const hunmin_mixed_stage *staged, int i,
+                                                             const char *name) {
+    const struct cand_entry *e = stage_entry(staged, i);
+    if (!e || !name) return NAN;
+    if (!strcmp(name, "edit_cost")) return e->edit_cost;
+    if (!strcmp(name, "frequency")) return e->frequency;
+    if (!strcmp(name, "recent")) return e->recent;
+    if (!strcmp(name, "context")) return e->context;
+    if (!strcmp(name, "distance0")) return e->distance0;
+    if (!strcmp(name, "mixed_row_allow")) return (double)e->mixed_allow;
+    if (!strcmp(name, "mixed_row_cond")) return (double)e->mixed_cond;
+    return NAN;
+}
+double hunmin_buffered_preedit_candidate_mixed_stage_score(const hunmin_mixed_stage *staged, int i) {
+    const struct cand_entry *e = stage_entry(staged, i);
+    return e ? e->score : NAN;
+}
+double hunmin_buffered_preedit_candidate_mixed_stage_confidence(const hunmin_mixed_stage *staged, int i) {
+    const struct cand_entry *e = stage_entry(staged, i);
+    if (!e) return NAN;
+    int idx[8];
+    int n = stage_shown_indices(staged, idx, 8);
+    int found = -1;
+    for (int k = 0; k < n; k++) if (idx[k] == i) { found = k; break; }
+    if (found < 0) return NAN;
+    for (int k = 0; k < n; k++)
+        if (!isfinite(staged->entries[idx[k]].score)) return NAN;
+    if (n == 1) return 100.0;
+    double sc[8];
+    double mx = -1e300;
+    for (int k = 0; k < n; k++) {
+        sc[k] = mixed_conf_sc(staged->entries[idx[k]].score);
+        if (sc[k] > mx) mx = sc[k];
+    }
+    double sum = 0.0;
+    for (int k = 0; k < n; k++) sum += exp((sc[k] - mx) / 1000000.0);
+    if (!(sum > 0.0) || !isfinite(sum)) return NAN;
+    double p = exp((sc[found] - mx) / 1000000.0) / sum;
+    double r = floor(p * 100.0 + 0.5);
+    if (r < 0.0) r = 0.0;
+    if (r > 100.0) r = 100.0;
+    return r;
 }
 
 /* Convert a cand_vec into the layer entries (sorted, max_n cap). */
@@ -4991,6 +5937,10 @@ static int cand_vec_finish(hunmin_buffered_preedit *l, cand_vec *v, int max_n,
     cand_vec_free(v);
     c->count = out_n;
     c->list_gen = c->gen;
+    if (out_n > 0) {
+        c->display_epoch++;
+        if (c->display_epoch == 0) c->display_epoch = 1;
+    }
     c->list_guard = 0;
     if (out_n > 0 && (c->entries[0].guard & HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY))
         c->list_guard |= HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ACTIVE;
@@ -5037,7 +5987,6 @@ static int refresh_latin(hunmin_buffered_preedit *l) {
     for (char *q = lower; *q; q++) if (*q >= 'A' && *q <= 'Z') *q = (char)(*q - 'A' + 'a');
     cand_vec vec = {0};
     latin_pool_build(&vec, d, l, lower, 1);
-    mixed_pool_build(&vec, d, l, lower, T, L);
     free(lower);
     if (c->prefix_len > 0 && c->prefix) {
         int keep = 0;
@@ -5082,7 +6031,9 @@ static int refresh_latin(hunmin_buffered_preedit *l) {
         it->guard = 0; /* opposite exact is display-eligible */
     }
     cand_vec_free(&kvec);
-    return cand_vec_finish(l, &vec, c->max_n, NULL, T, L, -1);
+    int result = cand_vec_finish(l, &vec, c->max_n, NULL, T, L, -1);
+    mixed_auto_schedule(l);
+    return result;
 }
 
 static void hangul_user_pool(cand_vec *v, const hm_cand_data *d,
@@ -5197,6 +6148,10 @@ static int merge_entries_with_vec(hunmin_buffered_preedit *l, cand_vec *extra, i
     int keep = out_n;
     c->count = keep;
     c->list_gen = c->gen;
+    if (keep > 0) {
+        c->display_epoch++;
+        if (c->display_epoch == 0) c->display_epoch = 1;
+    }
     c->list_guard = 0;
     if (keep > 0 && (c->entries[0].guard & HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY))
         c->list_guard |= HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ACTIVE;
@@ -5206,6 +6161,7 @@ static int merge_entries_with_vec(hunmin_buffered_preedit *l, cand_vec *extra, i
 int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l) {
     if (!l || !l->cand) return 0;
     hm_cand_layer *c = l->cand;
+    layer_mixed_clear(c);
     if (c->suspended) { clear_entries(c); return 0; }
     if (!l->hangul_mode) {
         bool as_on = l->ic && l->ic->autoswitch &&
@@ -5244,6 +6200,7 @@ int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l) {
         if (!layout_has_key_id(Lay, base)) { free(pref_cps); clear_entries(c); return 0; }
     }
     clear_entries(c);
+    uint64_t epoch_before = c->display_epoch;
     int exact_ei = key_index_exact(ki, T, L);
     int exact_wid = exact_ei >= 0 ? (int)ki->entries[exact_ei].word_id : -1;
     if (c->guard_suppress_valid && exact_wid >= 0) {
@@ -5623,6 +6580,11 @@ int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l) {
         }
         free(lat);
     }
+    if (c->count > 0 && c->list_gen == c->gen &&
+        c->display_epoch == epoch_before) {
+        c->display_epoch++;
+        if (c->display_epoch == 0) c->display_epoch = 1;
+    }
     return out_n;
 }
 
@@ -5988,6 +6950,20 @@ int hm_cand_choose_text(hunmin_buffered_preedit *l, int i, char **remainder_out,
     if (remainder_out) *remainder_out = rem; else free(rem);
     if (full_word_out) *full_word_out = strdup0(nfd);
     return 1;
+}
+
+int hunmin_buffered_preedit_candidate_choose_at(hunmin_buffered_preedit *l, int i,
+                                                uint64_t expected_list_generation,
+                                                hunmin_key_result *out) {
+    if (out) { out->consumed = 0; out->commit = ""; out->preedit = ""; }
+    if (!l) return 0;
+    l->judged = -1; /* §3.3/M6 entry-clear even on stale/version failure */
+    if (!l->ic || !l->cand) return 0;
+    uint64_t gen = hunmin_buffered_preedit_candidate_list_generation(l);
+    if (gen == 0 || gen != expected_list_generation) return 0;
+    if (l->cand->suspended) return 0;
+    if (!accessor_ok(l, i)) return 0;
+    return hunmin_buffered_preedit_candidate_choose(l, i, out);
 }
 
 int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out) {
