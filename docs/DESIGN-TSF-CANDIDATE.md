@@ -264,9 +264,16 @@ suggestion reflects `A` as previous context.
 
 ### 3.3 Invalidation, final-word capture and FE23 call sites
 
+> **Backspace clauses superseded 2026-12-26 (issue #509):** the Backspace
+> `keys_unreliable`/`keys_bad` invalidation and abstain clauses in this section
+> (and the related Stage-5/7.2 Backspace expectations below) are the pre-#509
+> rule, retained as measurement history. Current mechanism is
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 The engine invalidates on `process_key`, `commit_word`, `take_word`, `reset`, `external_text`,
 language/layout change, `candidate_context_clear`, `candidate_suspend`, personal/option changes, and
-Backspace (`keys_unreliable`, FE18). TSF closes the suggestion and settles the pending round when
+Backspace (`keys_unreliable`, FE18 — pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`). TSF closes the suggestion and settles the pending round when
 the layer resets or the word ends. **Final-word capture** uses
 `hunmin_buffered_preedit_candidate_typed_word(layer)` (PREREQ-core-fe25-accessors) precomposed, captured **before**
 `BoundaryFlush`/`InsertBufferedWord`/`commit_word`/`take_word`/`ComposeReset`/`DiscardInFlightWord`/
@@ -436,6 +443,11 @@ absence of a personal provider/sink and the lossy fallback counter.
 
 ### 5.3 Round lifecycle and selected-pending outcomes
 
+> **Backspace settlement clauses superseded 2026-12-26 (issue #509):** the
+> statement below that refresh abstains after a consumed Backspace and the
+> related Backspace test expectations are pre-#509. Current FE25 ordering and
+> open restored-candidate policy are in `docs/DESIGN-BACKSPACE-SNAPSHOT.md`.
+
 A shown suggestion opens one round with a new `oid`; before writing it TSF settles any pending
 previous round with `hunmin_suggestion_session_round_boundary(session, current_typed_word)`
 (`dismissed` if the final hash equals `th`, `retyped` with `fh` otherwise). TSF settles the pending
@@ -457,7 +469,7 @@ round whenever the composing word changes or the suggestion hides, even if no ne
   (`retyped` if changed, `dismissed` if unchanged) **before** delivering the word and before
   `ApplyJudgement`/auto-switch; typed word delivered once (FE4). At a boundary where auto-switch fires
   (`ApplyJudgement`), the outcome is `retyped`/`dismissed`, not `mode-switched`. After a consumed
-  Backspace refresh abstains; hide popup, capture final typed word and settle the pending round
+  Backspace (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`) refresh abstains; hide popup, capture final typed word and settle the pending round
   (`retyped`/`dismissed`) as above.
 - **mode switch ordering:** a manual language/mode switch that occurs **before** any clear boundary
   outcome settles pending seqs explicitly with `HUNMIN_SUGGESTION_OUTCOME_MODE_SWITCHED` (`dt` to switch;
@@ -550,6 +562,10 @@ default install payload.
 
 ### 7.2 Tier-F1 tests
 
+> **Backspace test item superseded 2026-12-26 (issue #509):** item 6's
+> "refresh 0" Backspace expectation is pre-#509; the restored-state/round
+> order and changed expectation are in `docs/DESIGN-BACKSPACE-SNAPSHOT.md`.
+
 New GTest cases join the existing `tsf-test` executable/registration (no new `add_test`), using the
 staged combined data dir and mock TSF document; FE25 cases compile under `HUNMIN_SUGGESTION_RECORD` like
 the existing secure-field test. Cases:
@@ -578,7 +594,7 @@ the existing secure-field test. Cases:
    visible closes/settles suggestion, opens Hanja, suspends FE24; Hanja miss closes/settles
    suggestion, passes key, no suspend left; closing Hanja resumes suggestions; selection key never
    chooses FE24 while Hanja is open.
-6. FE18 Backspace after suggestion: popup hidden, refresh 0, pending round settles `retyped`/`dismissed`
+6. FE18 Backspace after suggestion (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`): popup hidden, refresh 0, pending round settles `retyped`/`dismissed`
    from captured final word; FE23 same-document vs different-document context switch through
    `OnSetFocus`/`SettleOldDocumentNotes`/`TrackKeyContext`: same-document keeps context; different
    document detaches/commits the old word with ring insertion suppressed then clears, and a test

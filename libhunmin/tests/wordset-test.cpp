@@ -439,7 +439,13 @@ TEST_F(WordSetTest, TheReadingBelongsToTheFinishedWordOnly) {
 
         type_keys(pair, "hello");
         hunmin_buffered_preedit_process_key(pair, ' ', 0, nullptr);
-        EXPECT_STREQ("hello", hunmin_buffered_preedit_latin_text(pair)) << policy;
+        /* FE18/FE24 2026-12-26 (#509): syllable-unit delivery checkpoints clear
+         * the raw reading log so a later boundary never replays delivered text
+         * (ReqMode10); word-unit buffering still reads the finished word. */
+        if (policy == HUNMIN_COMMIT_AT_BOUNDARY)
+            EXPECT_STREQ("hello", hunmin_buffered_preedit_latin_text(pair)) << policy;
+        else
+            EXPECT_STREQ("", hunmin_buffered_preedit_latin_text(pair)) << policy;
 
         /* A boundary that ends no word clears it: the next space must not
          * re-judge "hello". */

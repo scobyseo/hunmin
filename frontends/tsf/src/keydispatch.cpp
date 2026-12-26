@@ -303,8 +303,10 @@ STDMETHODIMP CTextService::OnTestKeyDownImpl(ITfContext *pic, WPARAM wParam, LPA
          * write (the fresh-span anchor re-reads the live caret). The
          * native path keeps the key: its declined branch is the
          * #98-verified composition-close shape. */
-        const char *pre = preedit_ ? hunmin_buffered_preedit_display(preedit_) : "";
-        eat = (legacyMode_ && pre[0] == '\0') ? FALSE : TRUE;
+        /* #509: the shared peek/decision agrees with process_key for both a
+         * snapshot pop and the fallback/decline cases instead of testing
+         * display emptiness. */
+        eat = (preedit_ && hunmin_buffered_preedit_peek_key(preedit_, 0x08, 0)) ? TRUE : FALSE;
         if (!eat)
             LogHostState(pic, clientId_, composition_, "bs-state", "test-declined-pass", 0);
     } else if (preedit_ && (hangulMode_ || AutoswitchOn()) && !IsKeyOfPassage(wParam) && VkToBase(wParam) != 0 && !IsModifierVk(wParam)) {
@@ -1301,6 +1303,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
      * terminating compositions mid-word (or the env said so); the #98
      * native path otherwise stays as is. The doc write is POSTED -
      * never inline in a TSF callback (the measured focus-storm defect). */
+    deliveryRestoreOnly_ = (wParam == VK_BACK);
     delivery_->Consumed(pic);
     if (wParam == VK_BACK)
         LogHostState(pic, clientId_, composition_, "bs-state", "after-write", ComposeDisplay().size());

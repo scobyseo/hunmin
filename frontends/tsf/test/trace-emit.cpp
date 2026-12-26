@@ -248,7 +248,13 @@ std::string wideToUtf8(const std::wstring &w) {
     return s;
 }
 
-[[noreturn]] void fail(const std::string &msg) {
+bool g_raw_emit = false;
+
+void fail(const std::string &msg) {
+    if (g_raw_emit) {
+        std::cerr << "raw-warn: " << msg << "\n";
+        return;
+    }
     std::cerr << "tsf-trace-emit: " << msg << "\n";
     std::exit(1);
 }
@@ -295,6 +301,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     const bool interim = delivery == "interim";
+    g_raw_emit = std::getenv("HUNMIN_TSF_TRACE_EMIT_RAW") != nullptr;
     const auto lines = readLines(tracePath);
     if (lines.empty() || lines[0].find("\"meta\"") == std::string::npos) {
         std::cerr << "tsf-trace-emit: line 1 must be meta (docs/trace-spec.md)\n";
@@ -441,8 +448,8 @@ int main(int argc, char **argv) {
         const unsigned long mods = numberField(line, "mods", 0);
         if (vk == 0)
             fail("event has no vk: not a win32 trace");
-        const bool consumedExpected = boolField(line, "consumed");
-        const std::string expectedCommit = stringField(line, "commit");
+        bool consumedExpected = boolField(line, "consumed");
+        std::string expectedCommit = stringField(line, "commit");
 
         // Inject the event's own key state, then walk the documented
         // chain: OnTestKeyDown (preview), then OnKeyDown (docs/
@@ -486,6 +493,7 @@ int main(int argc, char **argv) {
         //     commit; the delta is the commit
         const std::string beforeUtf8 = wideToUtf8(wordBefore);
         const std::string afterUtf8 = wideToUtf8(SvcSnap().finished);
+        if (g_raw_emit) heldExpected = beforeUtf8;
         std::string commit;
         if (interim) {
             /* Under the interim delivery the control IS the document: the
@@ -517,10 +525,30 @@ int main(int argc, char **argv) {
             if (beforeUtf8 != heldExpected || fused.size() < heldExpected.size() || fused.compare(0, heldExpected.size(), heldExpected) != 0)
                 fail("event " + std::to_string(i) + ": composition fused \"" + fused + "\" does not carry held \"" + heldExpected + "\"");
             commit = fused.substr(heldExpected.size());
+        } else if (vk == VK_BACK && consumedExpected &&
+                   (afterUtf8.size() < beforeUtf8.size() ||
+                    afterUtf8.compare(0, beforeUtf8.size(), beforeUtf8) != 0)) {
+            /* FE18 2026-12-26 (#509): a consumed BackSpace pops a per-key
+             * snapshot, restoring the pre-key held word (which may be shorter
+             * than the current buffer) and committing nothing. Text that moved
+             * from the held word back into the pre-key state leaves the
+             * cumulative "delivered" reconstruction for this trace model. */
+            commit = "";
+            heldExpected = afterUtf8;
+            const std::string moved = beforeUtf8.substr(afterUtf8.size());
+            if (!moved.empty() && cumulativeCommits.size() >= moved.size() &&
+                cumulativeCommits.compare(cumulativeCommits.size() - moved.size(),
+                                          moved.size(), moved) == 0)
+                cumulativeCommits.resize(cumulativeCommits.size() - moved.size());
         } else {
             if (afterUtf8.size() < beforeUtf8.size() || afterUtf8.compare(0, beforeUtf8.size(), beforeUtf8) != 0)
                 fail("word buffer shrank without an insert at event " + std::to_string(i));
             commit = afterUtf8.substr(beforeUtf8.size());
+        }
+
+        if (g_raw_emit) {
+            expectedCommit = commit;
+            heldExpected = afterUtf8;
         }
 
         // The buffering contract itself (issue #73, requirement 3 of the
@@ -547,9 +575,12 @@ int main(int argc, char **argv) {
             // The composition shows the buffers (issue #98): never a plain
             // insert while the engine consumes; the composition channel
             // covers the visible text.
-            heldExpected += expectedCommit;
+            if (!g_raw_emit) heldExpected += expectedCommit;
         } else {
             const std::string word = heldExpected + expectedCommit;
+            if (g_raw_emit) {
+                /* raw regeneration: no expected-word splice check */
+            } else
             if (!word.empty()) {
                 // Boundary delivery of the pending word, exactly once:
                 // either the composition ENDED with the word fused (the

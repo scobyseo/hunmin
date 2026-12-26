@@ -712,8 +712,11 @@ class KeypadModelTest {
         assertEquals("한", DeleteUnit.syllableDeleteTarget("한ㅏ"))
         assertEquals(1, DeleteUnit.lastCharJamoCount("한ㄴ"))
         assertEquals(3, DeleteUnit.lastCharJamoCount("안녕"))
-        assertEquals(4, DeleteUnit.syllableDeleteDelBound("한ㄴ"))
-        assertEquals(3, DeleteUnit.syllableDeleteDelBound("안녕"))
+        // #509: each DEL pops one input-key snapshot; the bound is an input-key
+        // estimate (NFD jamo + composition margin), not the rendered char count.
+        assertEquals(6, DeleteUnit.syllableDeleteDelBound("한ㄴ"))
+        assertEquals(5, DeleteUnit.syllableDeleteDelBound("안녕"))
+        assertTrue(DeleteUnit.syllableDeleteDelBound("과") >= 3)
     }
 
     // ------------------------------------------------------------ KP12 visibility

@@ -965,7 +965,9 @@ void CTextService::OnDeliverySettled(ITfContext *pic) {
     if (!cand_)
         return;
     ITfContext *ctx = pic ? pic : lastCtx_;
-    cand_->OnKeyDeliverySettled(ctx);
+    const bool restoreOnly = deliveryRestoreOnly_;
+    deliveryRestoreOnly_ = false;
+    cand_->OnKeyDeliverySettled(ctx, restoreOnly);
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyNoteDeliverySettled();
 #endif

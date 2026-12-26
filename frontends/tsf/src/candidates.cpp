@@ -560,7 +560,7 @@ public:
         ClearPendingRecordState();
     }
 
-    void RefreshSuggestion(ITfContext *pic) override {
+    void RefreshSuggestion(ITfContext *pic, bool restoreOnly = false) override {
         hunmin_buffered_preedit *layer = backend_->Layer();
         lastRecordUs_ = 0;
         if (!layer || candActive_) {
@@ -678,7 +678,8 @@ public:
                             (!latinMode || strcmp(llayId, layId) != 0);
         bool wroteAny = false;
         hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
-        if (session && hunmin_suggestion_frontend_enabled() && !suggestRows_.empty() && !modelVersion.empty() &&
+        if (restoreOnly) pendingRound_ = false;
+        if (!restoreOnly && session && hunmin_suggestion_frontend_enabled() && !suggestRows_.empty() && !modelVersion.empty() &&
             modelVersion.size() <= 48 && layId && *layId && (!latinMode || llayOk)) {
             pendingRound_ = true;
             pendingSuggestionUs_ = suggestionUs;
@@ -813,7 +814,7 @@ public:
         UpdateSuggestionWindow();
     }
 
-    void OnKeyDeliverySettled(ITfContext *pic) override {
+    void OnKeyDeliverySettled(ITfContext *pic, bool restoreOnly = false) override {
         std::string finalWord;
         const bool have = CaptureTypedWord(&finalWord);
         /* Post-key capture: an observed empty word (e.g. Backspace delete-all)
@@ -836,7 +837,7 @@ public:
         if (hadPending) TriggerSuggestionIngest();
         if (candActive_)
             return; /* Hanja owns the surface; FE24 suspended */
-        RefreshSuggestion(pic);
+        RefreshSuggestion(pic, restoreOnly);
     }
 
     void OnBoundaryBeforeDelivery(const std::string &finalWordPrecomposed, bool hasFinalWord) override {

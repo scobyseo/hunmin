@@ -146,6 +146,11 @@ cost hundreds of milliseconds.
 
 ### 2.4 Replacement, syllable commit and TSF interim (FE24, FE5, FE18, FE23)
 
+> **Superseded 2026-12-26 (issue #509):** The Backspace/`keys_unreliable`/
+> `pending_restore` clause below is the pre-#509 rule and is retained as
+> measurement history. Current mechanism: `docs/DESIGN-BACKSPACE-SNAPSHOT.md`;
+> requirement: `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 The layer separates three pieces of word state. (a) The **search key sequence**
 `word_keys` is the full reliable canonical key-token sequence of the word from word
 start to now, including the keys whose output is already in `client_prefix`;
@@ -191,7 +196,7 @@ focus/document change, layout/mode/language change or `external_text`.
   searches `가나` keys), filters candidates at the `가` syllable boundary, and
   `choose` replaces only the layer-held remainder and never rewrites document text.
   If everything is delivered and the engine holds nothing, refresh returns 0.
-- **After Backspace / FE18:** if a Backspace deleted into the word, `keys_unreliable`
+- **After Backspace / FE18 (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md` and the FE18 amendment):** if a Backspace deleted into the word, `keys_unreliable`
   is set; refresh abstains (0) rather than suggesting candidates for text not on screen.
   A lazy `pending_restore` resolves as the next key's normal path does; choosing a
   candidate clears it.
@@ -1114,6 +1119,10 @@ records the shipped artifact's measured sizes.
 
 ### 7.2 Failure modes (all fail closed, typing unaffected)
 
+> **Partially superseded 2026-12-26 (issue #509):** the `keys_unreliable`/
+> deleted-key Backspace abstention entry below is the pre-#509 rule; see
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md`. Other fail-closed entries remain.
+
 - data missing/unreadable/malformed or newer version: refresh returns 0 (diagnostic
   through the context/data gate), never a crash or composition change; a layout with
   no key index/error model for the surface, no composing key, non-Hangul text, word cap
@@ -1127,6 +1136,12 @@ records the shipped artifact's measured sizes.
   returns 0 and changes nothing; option change invalidates the list.
 
 ### 7.3 Testing plan
+
+> **Superseded 2026-12-26 (issue #509):** the `pending_restore`/
+> `keys_unreliable` selection-test clause in this section is the pre-#509 rule,
+> retained as measurement history. Current mechanism/tests are in
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md` §6.2; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
 
 - **Engine fixture tests (ctest, fast inner loop):** small deterministic lexicon and
   error files covering prefix search, exact lookup, every live edit operator
@@ -1143,7 +1158,7 @@ records the shipped artifact's measured sizes.
   boundaries (`가`/`각`, `가`/`가나`, candidate ending at delivered prefix with empty
   suffix, in-flight-empty, and the whole-word search case `가` delivered + `나` held
   found through the full `가나` key sequence and replaced only from the `나` span);
-  `pending_restore`/`keys_unreliable`; FE1 text equality after
+  `pending_restore`/`keys_unreliable` (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`); FE1 text equality after
   `hunmin_text_precompose`; JNI delivered-string read after `choose`; chosen word
   updates the context ring.
 - **Key-rule/coexistence tests:** classifier precedence with FE24 list open/closed,
@@ -1334,6 +1349,14 @@ governs; the historical review-response tables (§9, §10) remain as history.
 
 ### 11.1 Whole typed word and typed key count (append-only core accessors)
 
+> **Superseded 2026-12-26 (issue #509):** the Backspace/delete-all/
+> `keys_bad`/`keys_unreliable` clauses in this section (including the accessor
+> table row, the FE18 Backspace and delete-all bullets, and test bullet
+> `after Backspace`) describe the pre-#509 rule. Current mechanism is
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment). The measurements remain
+> historical.
+
 Three append-only symbols are added to `libhunmin/include/hunmin.h` and
 implemented in `libhunmin/src/candidate.c`. The names and signatures below are
 final for #467:
@@ -1361,10 +1384,10 @@ text; `typed_key_count` returns 0 because the candidate key log is not valid the
   + preedit), and returns `prefix` when no held text remains.
 - A `word_cap` half-flush moves half of `word` into `prefix`; the accessor returns
   the whole word (flushed half included), never just the flushed chunk.
-- FE18 Backspace: partial deletion leaves the accessors reflecting the edited text
+- FE18 Backspace (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`): partial deletion leaves the accessors reflecting the edited text
   (prefix + remaining word + preedit); `typed_key_count` returns 0 while
   `keys_bad`/`keys_unreliable` is set and `refresh` abstains.
-- **FE18 delete-all clear (whole layer word state).** When a Backspace (consumed or
+- **FE18 delete-all clear (whole layer word state; pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`).** When a Backspace (consumed or
   layer-deleted) leaves the **whole** composing word empty — word mode: candidate
   `prefix_len == 0`, `l->wordlen == 0` and engine preedit empty; syllable mode:
   candidate `prefix_len == 0` and engine preedit empty (no held word) — the layer
@@ -1478,7 +1501,7 @@ is added.
   NULL layer safe; borrowed string must not be used after a mutating call;
 - Latin mode/one-language layer: `typed_word` returns active-mode composing text,
   `typed_key_count` 0, refresh 0; no suggestion/fe record;
-- after Backspace: partial delete keeps key count 0/refresh 0 and leaves
+- after Backspace (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`): partial delete keeps key count 0/refresh 0 and leaves
   `keys_unreliable` for the rest of the word; delete-all clears the **whole**
   layer state (word mode `word`/`nstates`/raw `keys`/`keys_unreliable`/
   `pending_restore`/candidate prefix+nwkeys+keys_bad; empty-prefix syllable mode
@@ -1594,6 +1617,12 @@ percentages that do not sum to 100.
 
 ### 11.3 Merged core changes, tests and remaining rulings
 
+> **Superseded 2026-12-26 (issue #509):** the Backspace/delete-all/partial-
+> abstention test and implementation clauses in this section are the pre-#509
+> rule, retained as measurement history. Current mechanism/tests are in
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 Code/test changes required by this design (not implemented by the design task):
 
 - `libhunmin/include/hunmin.h`: declare `candidate_typed_word`,
@@ -1623,7 +1652,7 @@ Code/test changes required by this design (not implemented by the design task):
 - `libhunmin/tests/abi/symbols.txt`: insert the three accessor symbols in sorted
   position after `candidate_text` (`candidate_typed_key_count`,
   `candidate_typed_word`, `candidate_typed_word_copy`) deliberately.
-- `libhunmin/tests/candidate-model-test.cpp`: the §11.1/§11.2 tests above
+- `libhunmin/tests/candidate-model-test.cpp`: the §11.1/§11.2 tests above (pre-#509 Backspace expectations; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md` §6.2)
   (word/syllable/interim/word_cap accessor, `typed_word_copy` ownership/cap,
   Latin mode, final-word capture, margin/max, display options no-invalidation,
   Backspace delete-all in both modes with a new-word suggestion/valid FE25 record,
@@ -1649,6 +1678,13 @@ requirement text (unchanged; #467 is mechanism); optional
 `candidate_prev_word`/`ph` is not added; radius-2 remains out of scope (§8).
 
 ## 12. Design validation response (2026-12-20, issue #467; revision after fbbc520 validation)
+
+> **Historical response table (superseded for Backspace clauses 2026-12-26, issue #509):**
+> rows mentioning Backspace delete-all/accessor reliability/`keys_unreliable`/
+> `keys_bad`/lazy restore in this table describe the pre-#509 rule and remain
+> as validation history only. Current mechanism is
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
 
 Core-side blocking items and non-blocking corrections are resolved in §11.1–§11.3;
 schema/lifecycle/timestamped-writer/ring/ingest items are in

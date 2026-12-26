@@ -551,7 +551,10 @@ int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev) {
     int word_ended = (!tw || !*tw);
     const char *observed = word_ended ? (delivered && *delivered ? delivered : "") : tw;
     int lang_after = hunmin_buffered_preedit_language(s->layer);
-    hunmin_candidate_frontend_after_feed(s->cand, observed, word_ended, lang_after != lang_before);
+    const int refresh_reason = (used && use->base == 0x08)
+        ? HUNMIN_CANDIDATE_REFRESH_RESTORED : HUNMIN_CANDIDATE_REFRESH_NORMAL;
+    hunmin_candidate_frontend_after_feed_reason(s->cand, observed, word_ended,
+                                                lang_after != lang_before, refresh_reason);
     free(delivered); free(switched);
     emit_preedit(s);
     return used;

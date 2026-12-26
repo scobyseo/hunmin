@@ -458,8 +458,9 @@ class CandidateSurfaceTest {
         a.onKey(key('r'), 0, ic)
         a.onKey(key('k'), 0, ic)
         assertTrue(a.candidateRefresh() > 0)
-        a.onKey(67, 0, ic) // KEYCODE_DEL: backspace makes the key log unreliable
-        assertEquals(0, a.candidateRefresh())
+        a.onKey(67, 0, ic) // KEYCODE_DEL #509: snapshot pop restores the r state
+        assertTrue("restored r state has candidates", a.candidateRefresh() > 0)
+        assertEquals("restored typed key log", 1, a.candidateTypedKeyCount())
         // fresh word then suspend
         val b = HunminAdapter(ctx, "dubeolsik", "us-qwerty", "word", candidateSurface = true)
         assertTrue(b.prepareContextCandidates("onscreen", "dubeolsik"))

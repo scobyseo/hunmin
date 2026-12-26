@@ -2822,6 +2822,34 @@ int hm_cand_prefix_empty(const hunmin_buffered_preedit *l) {
     return l->cand->prefix_len == 0;
 }
 
+size_t hm_cand_key_count_now(const hunmin_buffered_preedit *l) {
+    return (l && l->cand) ? l->cand->nwkeys : 0;
+}
+
+void hm_cand_save_snapshot_state(const hunmin_buffered_preedit *l,
+                                 size_t *nwkeys, bool *keys_bad,
+                                 size_t *prefix_len, int *prefix_valid) {
+    hm_cand_layer *c = l ? l->cand : NULL;
+    if (nwkeys) *nwkeys = c ? c->nwkeys : 0;
+    if (keys_bad) *keys_bad = c ? c->keys_bad : false;
+    if (prefix_len) *prefix_len = c ? c->prefix_len : 0;
+    if (prefix_valid) *prefix_valid = c ? c->prefix_valid : -1;
+}
+
+void hm_cand_restore_snapshot_state(hunmin_buffered_preedit *l,
+                                    size_t nwkeys, bool keys_bad,
+                                    size_t prefix_len, int prefix_valid) {
+    if (!l || !l->cand) return;
+    hm_cand_layer *c = l->cand;
+    if (nwkeys > c->nwkeys) nwkeys = c->nwkeys;
+    c->nwkeys = nwkeys;
+    c->keys_bad = keys_bad;
+    if (prefix_len > c->prefix_len) prefix_len = c->prefix_len;
+    c->prefix_len = prefix_len;
+    if (c->prefix) c->prefix[prefix_len] = 0;
+    c->prefix_valid = prefix_valid;
+}
+
 uint32_t hm_cand_lexicon_count(const hunmin_buffered_preedit *l) {
     if (!l || !l->ctx) return 0;
     hm_cand_data *d = cand_data_ensure(l->ctx);
@@ -5619,7 +5647,7 @@ int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, 
     hm_ic_clear_composition(l->ic);
     hm_layer_word_clear(l);
     l->keys_unreliable = false;
-    l->pending_restore = false;
+    hm_layer_history_clear(l);
     l->judged = -1;
     l->judge_run = 0;
     l->judge_verdict = -1;

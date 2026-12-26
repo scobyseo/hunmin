@@ -234,6 +234,15 @@ def main() -> int:
         help="command that reads a .trace.in on stdin and writes a trace on stdout",
     )
     ap.add_argument(
+        "--delivery-mode",
+        choices=("native", "interim"),
+        default=None,
+        help="TSF delivery mode for a mode-specific expectation pair "
+             "(<name>.trace.<mode>.in/.gold) when one exists, e.g. FE18 "
+             "snapshot restore preserving the fixed delivered prefix differs "
+             "between native word composition and interim take_word",
+    )
+    ap.add_argument(
         "--sim",
         type=pathlib.Path,
         default=None,
@@ -244,6 +253,16 @@ def main() -> int:
     if a.accept_changed and not a.emit:
         ap.error("--accept-changed only means something with --emit")
 
+    mode_gold = None
+    if a.delivery_mode:
+        stem = a.trace.name[:-len(".trace.in")] if a.trace.name.endswith(".trace.in") else a.trace.stem
+        base = a.trace.with_name(stem)
+        cand_in = base.with_name(stem + f".trace.{a.delivery_mode}.in")
+        cand_gold = base.with_name(stem + f".trace.{a.delivery_mode}.gold")
+        if cand_in.exists():
+            a.trace = cand_in
+        if cand_gold.exists():
+            mode_gold = cand_gold
     recs = load(a.trace)
     check_invariants(recs, a.trace)
 
@@ -302,7 +321,7 @@ def main() -> int:
         print(f"runner failed rc={proc.returncode}", file=sys.stderr)
         return 1
 
-    gold = a.trace.with_suffix("").with_suffix(".trace.gold")
+    gold = mode_gold if mode_gold is not None else a.trace.with_suffix("").with_suffix(".trace.gold")
     got = load_text_as_records(proc.stdout, a.trace)
 
     if a.emit:

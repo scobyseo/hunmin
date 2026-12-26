@@ -232,6 +232,55 @@ from that state (issue #458). In syllable mode those earlier syllables are
 already in the client and cannot be re-opened; the text after such an edit can
 therefore differ between the commit units (`FE5`, amended 2026-12-20).
 
+**2026-12-26 amendment (issue #509) — BackSpace restores the previous key state by snapshot pop.**
+The maintainer direction (2026-12-26, verbatim):
+
+> "backspace 사용시에는 마지막 입력된 키가 취소되는 (stack에서 pop하는 형태) 것을 제외하면 기존과 동일한 상태로 돌아가야 해. 즉 후보창도 그에 맞춰 변경되어야 하는 거지. 이건 수정해야 할 것 같네."
+
+A consumed BackSpace pops the last input key from a bounded per-key state
+snapshot stack and restores the exact state before that key, rather than only
+deleting a code point or marking the word's history unreliable. The restored
+state covers the composing state and held word, the raw/judgement key history,
+the candidate layer's word/key/prefix state, the pending judgement state and
+the display state. Candidates are recomputed for the restored state and the
+candidate window changes with it; autoswitch judgement and display use the
+restored state and do not abstain because a key was deleted. A consumed
+BackSpace does not leave a sticky deleted-key abstention that suppresses
+candidates or autoswitch for the rest of the word. The pop is triggered by
+retained snapshot history, independent of whether the last key produced
+visible text (a zero-output or tier input key is still popped). Repeated
+BackSpace pops successive keys, and deleting the last composing key clears the
+layer state for a fresh word when the whole composing word — including any
+delivered candidate prefix — is empty (the 2026-12-26 maintainer ruling
+confirms this fresh-word reset); a non-empty delivered prefix is never cleared
+by a layer-side delete-all. The rule lives in the shared composing
+layer, so every frontend using that layer (TSF, fcitx5, IBus, Android physical
+and on-screen) gets the same restoration without per-frontend undo logic
+(`FE2`, `FE11`). Platform test-phase prediction agrees with actual BackSpace
+consumption for both a restored pop and the unrecoverable fallback. The
+pending-restore mechanism described above for issue #458 is superseded by this
+snapshot pop; its word/syllable-mode outcome and the FE5 delivered-text limit
+remain.
+
+Text already delivered to the client — by syllable-unit commit, TSF interim
+delivery or a word-cap flush — remains outside the layer's reach and is
+not restored or removed by this amendment; a BackSpace over delivered text
+keeps the existing client/path behavior (`FE5`, `FE18`). A key that delivers
+text mid-key is a delivery checkpoint even when it leaves new in-flight or
+held composition: delivered text is fixed and the snapshot history across it
+is rebound to a synthesized post-delivery baseline, while the still-held new
+composition remains live and restorable over that baseline (no sticky
+deleted-key abstention applies to an immediate BackSpace on it). An empty TSF
+`take_word()` delivers nothing and is not a checkpoint. Unrecoverable history
+(snapshot bound eviction or allocation failure) remains fail-closed for the
+affected word, while a successfully restored delete carries no such abstention.
+Restored
+composition/word/key/candidate state is evaluated under the options and gates
+current at the BackSpace; a mid-word display-option change keeps its own reset
+semantics, and candidate context-clear or suspend gates do not rewrite restored
+key history. The mechanism, bounds, costs and interaction rules are recorded in
+`docs/DESIGN-BACKSPACE-SNAPSHOT.md`; no requirement is duplicated there.
+
 ### FE21. A Hanja selection converts exactly the span it was offered for
 
 A candidate may cover any part of the buffered word, from one syllable to all
@@ -449,6 +498,16 @@ engine code.
   into `hello` and `.`; `/quit` holds, `/quit.` splits at `.`). The Hangul
   layer's existing symbol-delimiter behaviour is unchanged; with autoswitch OFF
   the Latin layer has no candidate word buffer/UI.
+- **BackSpace restoration pointer (2026-12-26, issue #509; ruling 2026-12-26).**
+  A consumed BackSpace on the shared composing layer restores the pre-key
+  candidate state and recomputes the FE24 list for the restored word under the
+  `FE18` 2026-12-26 amendment; delivered text stays outside the replacement
+  span. The 2026-12-26 maintainer ruling ("권고대로 진행.") adopts the
+  `docs/DESIGN-BACKSPACE-SNAPSHOT.md` recommendation for restored candidates:
+  a BackSpace-only refresh settles the old FE25 round from the restored
+  observed word and shows the restored candidate list without writing a new
+  pending suggestion round, until the next typed key or other genuine offer
+  trigger. No candidate schema, selection-key or show policy is changed.
 
 ### FE25. Every frontend records each candidate suggestion and its outcome in one shared suggestion record schema (REQUESTED)
 
@@ -579,6 +638,24 @@ common-only keys select current, and mixed legacy/current keys are rejected; the
 existing `rm_omitted` selfcheck stays compatible and shape tests cover these
 cases. The shared schema fixture and selfcheck cover both sets, mixing, and
 legacy `candidate_digit_select` validation (`docs/DESIGN-SUGGESTION-RECORD.md`).
+
+**2026-12-26 amendment (issue #509) — restored candidates on a BackSpace-only refresh are a view, not a new suggestion offer:**
+
+The maintainer ruling (2026-12-26, verbatim): "권고대로 진행." The approved
+recommendation records the reconciled meaning of "each candidate suggestion"
+for FE25: when a consumed BackSpace restores a composing word and its candidate
+state, the frontend first settles the existing open FE25 round from the
+**restored observed word** (including `""` for whole-word delete-all, following
+the existing retyped/dismissed/kept settlement rules), then renders the restored
+candidate list from the restored state **without writing a new pending FE25
+suggestion round** on that BackSpace-only refresh. The restored list is a
+restored view of the existing suggestion set, not a new suggestion offer; the
+next typed key or other genuine offer trigger resumes normal FE25 recording.
+Delete-all clears the whole composing word to the fresh-word reset (no new
+round) while a non-empty delivered prefix remains. The shared candidate
+refresh/restore-only reason and frontend writer suppression are mechanism in
+`docs/DESIGN-BACKSPACE-SNAPSHOT.md` §5.2/§6.1; schema, fields, security,
+capacity and reset requirements above are unchanged.
 
 ### FE26. Every feature option is settable, and impossible combinations are unavailable
 

@@ -765,6 +765,14 @@ const char *hunmin_ic_preedit(hunmin_ic *ic) {
     return to_utf8(ic->preedit, ic->preedit8, sizeof ic->preedit8);
 }
 
+void hm_ic_restore_composition(hunmin_ic *ic, const hm_buf_t *b, uint32_t T) {
+    if (!ic) return;
+    if (b) ic->b = *b;
+    ic->T = T;
+    ic->commit[0] = 0;
+    save_preedit(ic);
+}
+
 void hm_ic_clear_composition(hunmin_ic *ic) {
     if (!ic) return;
     ic->preedit[0] = ic->commit[0] = 0;

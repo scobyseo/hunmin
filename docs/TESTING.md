@@ -554,11 +554,16 @@ AVD-blind variable is the person's usage belongs to the release evaluation
 - **OFF identity** (ctest `engine-off-identity`, `tools/off-identity-check.py`):
   replays every golden and x11 trace through the shared layer with `autoswitch`
   written 0 and read back. The engine `--check` corpus and the per-syllable
-  policy remain the byte-for-byte oracle; for the word-commit layer after a
-  FE18 BackSpace compose the oracle is the same boundary layer with the
-  autoswitch feature absent (no second language, no English data), and through
-  the case's first BackSpace the boundary layer is also compared with the
-  engine. The comparison and its ruling live in `docs/SPEC-MODES.md#§ReqMode14`.
+  policy remain the byte-for-byte oracle where no delivered-prefix checkpoint
+  is involved; for the word-commit layer after a FE18 BackSpace compose, and for
+  the per-syllable layer after a BackSpace over a syllable delivery checkpoint
+  (2026-12-26 FE18/#509 ruling; e.g. the per-syllable BackSpace walk after the
+  `rkrk` delivery checkpoint in `tests/golden/case-dubeolsik.jsonl`), the oracle
+  is the same layer with the autoswitch feature absent (no second language, no
+  English data). Through the case's first BackSpace the boundary layer is also
+  compared with the engine; the per-syllable layer is compared with the engine
+  before the delivery-checkpoint BackSpace, including non-checkpoint BackSpace
+  cases. The comparison and its ruling live in `docs/SPEC-MODES.md#§ReqMode14`.
 - **Golden integrity** (ctest `golden-integrity`, tier A, every configure):
   `tests/golden/SHA256SUMS` holds the sha256 of every `ref-*.jsonl`, and
   `tools/golden-checksums.py --check` fails on an edited transcript, a missing one,

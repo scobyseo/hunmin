@@ -783,6 +783,17 @@ both valid / both invalid                          -> commit in the current mode
   policy (final shown count, thresholds, margin, selection keys beyond the
   recorded trial). The trial defaults in FE24 are not a #308 ruling.
 
+**2026-12-26 amendment (issue #509) — judgement after BackSpace uses the restored state.**
+The ReqMode8 formula evaluates the word, key history and reading restored by
+the `docs/SPEC-FRONTEND.md#§FE18` 2026-12-26 snapshot-pop amendment after a
+consumed BackSpace. A restored delete does not make judgement or per-key
+display abstain merely because a key was deleted, and no deleted-key
+abstention suppresses the restored state's readings. The existing guards and
+conditions above (including ReqMode9's minimum-key guard, the data gate,
+secure-field/external-text rules and the both-valid/both-invalid keep-current-mode
+rule) apply to the restored state; text already delivered and unrecoverable
+history remain fail-closed as `FE18` states.
+
 ## ReqMode9. Short words are not switched [D]
 > "짧은 단어에서 이런 변환이 일어나는 건 위험성이 크고, 단순 오타에 대한
 > 방어로도 좋지 않은 것 같아."
@@ -924,16 +935,29 @@ and the price of turning it off mid-word.)
   and still asserted against `hunmin_ic` (issue #179). A build with the feature
   and a build without it answer that corpus identically — the same bytes, at
   whichever commit policy a frontend is set to, not "the suite is still green".
-- **The engine corpus and the per-syllable policy stay the exact oracle; the
-  word-commit layer has the ruled FE18 exception.** After a BackSpace that
-  empties the engine and a following composing key re-opens the previous
-  syllable, the word-commit layer's text can differ from the engine-only path
-  (`docs/SPEC-FRONTEND.md#§FE18`, `docs/SPEC-FRONTEND.md#§FE5`, amended
-  2026-12-20, issue #458). `engine-off-identity` therefore keeps the engine
-  `--check` corpus and the per-syllable layer byte-for-byte, and checks the
-  boundary layer with `autoswitch` 0 against the same boundary layer with the
-  autoswitch feature absent — and against the engine through the first BackSpace
-  in a case; `docs/TESTING.md` records the comparison.
+- **The engine corpus and the per-syllable policy stay the exact oracle where
+  no delivered-prefix checkpoint is involved; the word-commit layer and
+  per-syllable delivery checkpoints have the ruled FE18 exception.** After a
+  BackSpace that empties the engine and a following composing key re-opens the
+  previous syllable, the word-commit layer's text can differ from the
+  engine-only path (`docs/SPEC-FRONTEND.md#§FE18`, `docs/SPEC-FRONTEND.md#§FE5`,
+  amended 2026-12-20, issue #458). The 2026-12-26 FE18/#509 amendment
+  (`docs/DESIGN-BACKSPACE-SNAPSHOT.md#§4.3`) applies the same delivered-prefix
+  exception to per-syllable delivery checkpoints: text already delivered by a
+  syllable-unit commit is outside the layer's reach, so a BackSpace over it keeps
+  the existing client/path behavior while the layer restores its own snapshot
+  state (maintainer ruling 2026-12-26, quoted in
+  `docs/DESIGN-BACKSPACE-SNAPSHOT.md#§8`; this records the ruling without
+  changing FE5/FE18 delivery policy). `engine-off-identity` therefore keeps the
+  engine `--check` corpus and compares the per-syllable layer byte-for-byte with
+  the engine until a delivery-checkpoint BackSpace; for the word-commit layer
+  after a FE18 BackSpace compose, and for the per-syllable layer after a
+  delivery-checkpoint BackSpace, it checks the layer with `autoswitch` 0 against
+  the same layer with the autoswitch feature absent (no second language, no
+  English data). It also keeps the engine comparison through the first BackSpace
+  for the boundary layer and before the delivery-checkpoint BackSpace for the
+  per-syllable layer, including non-checkpoint cases; `docs/TESTING.md` records
+  the comparison.
 - **What it constrains is the TEXT.** How a frontend draws that text is an
   allowed difference (`docs/DESIGN-FRONTEND.md` Part A §3) and is not covered by
   this item.

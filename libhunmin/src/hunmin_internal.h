@@ -177,6 +177,10 @@ uint32_t hm_shifted_of(uint32_t base);
  * autoswitch, preprocessing overrides); used by candidate_choose and by
  * hunmin_ic_reset, which additionally restores layout flag defaults. */
 void hm_ic_clear_composition(hunmin_ic *ic);
+/* Restore an exact pre-key engine composition state (FE18 snapshot pop,
+ * docs/DESIGN-BACKSPACE-SNAPSHOT.md §2.1): sets b/T and rebuilds the rendered
+ * preedit without replaying keys. */
+void hm_ic_restore_composition(hunmin_ic *ic, const hm_buf_t *b, uint32_t T);
 
 /* Split a colon-joined data-dir list without strtok, and Windows-drive-aware:
  * the ':' in "C:/x" is a drive marker, not a separator, so "C:/a" must never
@@ -266,8 +270,32 @@ void hm_cand_data_free(struct hm_cand_data *d);
  * Only Hangul syllables with an engine state get a record; literals do not. */
 typedef struct {
     size_t start, end; /* byte span in `word` */
+    size_t key_index;  /* candidate key count when this span was appended */
     hm_buf_t b;        /* engine composition state that rendered this syllable */
 } word_comp_state;
+
+/* FE18 per-key snapshot record (docs/DESIGN-BACKSPACE-SNAPSHOT.md §2.1):
+ * fixed-size POD carrying lengths/counters and engine composition state only.
+ * Bytes of append-only word/state/key/prefix arrays are never duplicated; a pop
+ * truncates to these lengths. history_lost is a layer-level monotonic marker,
+ * deliberately not a record field. */
+typedef struct {
+    hm_buf_t b;
+    uint32_t T;
+    size_t wordlen;
+    size_t nstates;
+    size_t keylen;
+    bool keys_unreliable;
+    int judged;
+    int judge_run;
+    int judge_verdict;
+    int judge_shown;
+    unsigned judge_epoch;
+    size_t cand_nwkeys;
+    bool cand_keys_bad;
+    size_t cand_prefix_len;
+    int cand_prefix_valid;
+} hm_snapshot;
 
 struct hunmin_buffered_preedit {
     hunmin_ctx *ctx; /* borrowed: the caller owns the context */
@@ -280,13 +308,15 @@ struct hunmin_buffered_preedit {
     size_t wordlen, wordcap;
     word_comp_state *states; /* per committed syllable engine states, sorted by start */
     size_t nstates, statecap;
-    /* FE18 issue #458 (lazy restore): the last consumed BackSpace emptied the
-     * engine while `word` still holds text. Keep the word as is (its finished
-     * syllables keep their old one-per-BackSpace granularity) until the next
-     * key: a BackSpace declines in the engine and pops `word`; any other key
-     * first re-opens the last syllable into the engine. Cleared whenever the
-     * word ends, is reset, or its layout changes. */
-    bool pending_restore;
+    /* FE18 snapshot stack (#509): fixed-size per-key records; storage reused,
+     * bounded by SNAPSHOT_MAX_ENTRIES/SNAPSHOT_MAX_BYTES and owned by the layer. */
+    hm_snapshot *snaps;
+    size_t nsnaplen, snapcap;
+    /* Layer-level monotonic marker: older layer-held history was evicted or a
+     * record/baseline allocation failed; never saved/restored per record. */
+    bool history_lost;
+    /* Explicit display epoch for judge_timing/judge_hold option changes. */
+    unsigned judge_epoch;
     size_t cap; /* WORD_CAP by default; 0 = no cap (option "word_cap", ReqMode4) */
     char *commit_out; /* returned strings, owned, valid until the next call */
     size_t commitcap;
@@ -350,6 +380,13 @@ int hm_cand_choose_text(hunmin_buffered_preedit *l, int i, char **remainder_out,
 void hm_cand_on_choose_done(hunmin_buffered_preedit *l, const char *full_word);
 void hm_cand_on_delete_all(hunmin_buffered_preedit *l);
 int hm_cand_prefix_empty(const hunmin_buffered_preedit *l);
+size_t hm_cand_key_count_now(const hunmin_buffered_preedit *l);
+void hm_cand_save_snapshot_state(const hunmin_buffered_preedit *l,
+                                 size_t *nwkeys, bool *keys_bad,
+                                 size_t *prefix_len, int *prefix_valid);
+void hm_cand_restore_snapshot_state(hunmin_buffered_preedit *l,
+                                    size_t nwkeys, bool keys_bad,
+                                    size_t prefix_len, int prefix_valid);
 uint32_t hm_cand_lexicon_count(const hunmin_buffered_preedit *l);
 const char *hm_cand_lexicon_word(const hunmin_buffered_preedit *l, uint32_t word_id);
 uint32_t hm_cand_lexicon_count_loaded(const hunmin_buffered_preedit *l);
@@ -365,5 +402,8 @@ bool hm_cand_get_option(const hunmin_buffered_preedit *l, const char *name, int 
 /* Internal hooks used by candidate.c from buffered_preedit.c. */
 const char *hm_layer_set_commit(hunmin_buffered_preedit *l, const char *s);
 void hm_layer_word_clear(hunmin_buffered_preedit *l);
+/* Clear/rebind the FE18 snapshot stack for a clean generation (boundary,
+ * choose, reset, external text, layout/mode change, delete-all). */
+void hm_layer_history_clear(hunmin_buffered_preedit *l);
 
 #endif

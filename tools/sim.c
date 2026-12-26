@@ -717,13 +717,18 @@ static int check_judge_file(hunmin_ctx *ctx, const char *path, const char *force
  * standing between the layer and a different delivery.
  *
  * The per-syllable policy keeps the raw engine path as its byte-for-byte
- * oracle. The word-commit (HUNMIN_COMMIT_AT_BOUNDARY) policy keeps it too
- * until a BackSpace occurs; after a FE18/#458 BackSpace compose the layer
- * re-opens the previous syllable and may legitimately differ from the
- * engine-only path (2026-12-20 FE5 ruling, docs/SPEC-MODES.md §ReqMode14).
- * There the oracle is the same boundary layer with the autoswitch feature
- * absent (off_plain_layer: no second-language slot, no English data), so an
- * OFF-path leak of the feature or its data still fails.
+ * oracle through keys that are not a BackSpace after a syllable delivery
+ * checkpoint. The word-commit (HUNMIN_COMMIT_AT_BOUNDARY) policy keeps it until
+ * a BackSpace occurs; after a FE18/#458 BackSpace compose the layer re-opens
+ * the previous syllable and may legitimately differ from the engine-only path
+ * (2026-12-20 FE5 ruling, docs/SPEC-MODES.md §ReqMode14). The per-syllable
+ * policy has the same exception after a BackSpace over emitted syllable
+ * delivery checkpoints (2026-12-26 FE18/#509 ruling, §ReqMode14 and
+ * docs/DESIGN-BACKSPACE-SNAPSHOT.md §4.3): text already delivered to the
+ * client is outside the layer's reach while the layer restores its own
+ * snapshot state. In both exception states the oracle is the same layer with
+ * the autoswitch feature absent (off_plain_layer: no second-language slot, no
+ * English data), so an OFF-path leak of the feature or its data still fails.
  *
  * What is compared, per key, byte for byte:
  *   - the text the client holds: everything delivered so far plus the preedit
@@ -735,8 +740,10 @@ static int check_judge_file(hunmin_ctx *ctx, const char *path, const char *force
  *     policy promises the engine's own timing.
  *   - the consumed decision is NOT compared (2026-11-27 ruling, §ReqMode14);
  * and once at the end of a case, after both sides flush, the delivered totals
- * (per-syllable and, before any BackSpace, boundary against the engine;
- * boundary always against the feature-absent layer).
+ * (boundary always against the feature-absent boundary layer and, before any
+ * BackSpace, against the engine; per-syllable against the engine before a
+ * delivery-checkpoint BackSpace and against the feature-absent per-syllable
+ * layer after it).
  *
  * The same mode replays the x11 tier-C traces, tier C's inputs in
  * the platform's own dialect (keysym + mods), so the corpus that exists to make
@@ -764,11 +771,17 @@ typedef struct off_case {
      * slot, no English list loaded): the byte-for-byte oracle for word mode
      * after a FE18/#458 BackSpace compose, where the raw engine is not. */
     hunmin_buffered_preedit *plain;
+    /* The same feature-absent layer at HUNMIN_COMMIT_PER_SYLLABLE: the oracle
+     * for syllable mode after a BackSpace over a syllable delivery checkpoint. */
+    hunmin_buffered_preedit *plain_syllable;
     char odel[OFF_TEXT_CAP]; /* delivered text, cumulative */
     char bdel[OFF_TEXT_CAP];
     char sdel[OFF_TEXT_CAP];
     char pdel[OFF_TEXT_CAP];
+    char psdel[OFF_TEXT_CAP];
     bool seen_backspace; /* a BackSpace has occurred in this case */
+    bool syllable_checkpoint; /* syllable layer delivered a checkpoint in this word */
+    bool syllable_delivery_backspace; /* a BackSpace followed a syllable checkpoint */
 } off_case;
 
 /* Appends or fails: a silently truncated accumulator would compare a shorter
@@ -845,6 +858,7 @@ static void off_free(off_case *c) {
     if (c->boundary) hunmin_buffered_preedit_free(c->boundary);
     if (c->syllable) hunmin_buffered_preedit_free(c->syllable);
     if (c->plain) hunmin_buffered_preedit_free(c->plain);
+    if (c->plain_syllable) hunmin_buffered_preedit_free(c->plain_syllable);
     memset(c, 0, sizeof *c);
 }
 
@@ -862,12 +876,13 @@ static hunmin_buffered_preedit *off_layer(hunmin_ctx *ctx, const char *layout, c
     return l;
 }
 
-/* The feature-absent boundary layer: same layout, policy and per-key options,
- * but no second-language slot and no English data loaded, so no reading or
- * judgement can exist regardless of the option state. Its text is the OFF
- * oracle for word mode after a FE18/#458 BackSpace compose. */
-static hunmin_buffered_preedit *off_plain_layer(hunmin_ctx *ctx, const char *layout) {
-    return hunmin_buffered_preedit_new(ctx, layout, NULL, HUNMIN_COMMIT_AT_BOUNDARY);
+/* The feature-absent layer: same layout, policy and per-key options, but no
+ * second-language slot and no English data loaded, so no reading or judgement
+ * can exist regardless of the option state. Its text is the OFF oracle for
+ * word mode after a FE18/#458 BackSpace compose and for syllable mode after a
+ * BackSpace over a syllable delivery checkpoint. */
+static hunmin_buffered_preedit *off_plain_layer(hunmin_ctx *ctx, const char *layout, int policy) {
+    return hunmin_buffered_preedit_new(ctx, layout, NULL, policy);
 }
 
 /* Every state a golden's meta line can set, applied to all three drivers so the
@@ -879,6 +894,7 @@ static void off_apply(off_case *c, int caps, int *flags) {
         hunmin_buffered_preedit_set_option(c->boundary, "caps", caps);
         hunmin_buffered_preedit_set_option(c->syllable, "caps", caps);
         hunmin_buffered_preedit_set_option(c->plain, "caps", caps);
+        hunmin_buffered_preedit_set_option(c->plain_syllable, "caps", caps);
     }
     if (!flags) return;
     static const char *names[] = {"w", "W", "z", "h", "H"};
@@ -888,6 +904,7 @@ static void off_apply(off_case *c, int caps, int *flags) {
         hunmin_buffered_preedit_set_option(c->boundary, names[k], flags[k]);
         hunmin_buffered_preedit_set_option(c->syllable, names[k], flags[k]);
         hunmin_buffered_preedit_set_option(c->plain, names[k], flags[k]);
+        hunmin_buffered_preedit_set_option(c->plain_syllable, names[k], flags[k]);
     }
 }
 
@@ -904,12 +921,15 @@ static int off_begin(off_case *c, char *held_layout, size_t held_cap, hunmin_ctx
     snprintf(want, sizeof want, "%s|%s", layout, latin && latin[0] ? latin : "-");
     const int same = held_layout[0] && !strcmp(held_layout, want);
     if (same) {
-        c->odel[0] = c->bdel[0] = c->sdel[0] = c->pdel[0] = 0;
+        c->odel[0] = c->bdel[0] = c->sdel[0] = c->pdel[0] = c->psdel[0] = 0;
         c->seen_backspace = false;
+        c->syllable_checkpoint = false;
+        c->syllable_delivery_backspace = false;
         hunmin_ic_reset(c->ic);
         hunmin_buffered_preedit_reset(c->boundary);
         hunmin_buffered_preedit_reset(c->syllable);
         hunmin_buffered_preedit_reset(c->plain);
+        hunmin_buffered_preedit_reset(c->plain_syllable);
         off_apply(c, caps, flags);
         *ready_out = hunmin_buffered_preedit_english_ready(c->boundary);
         return 0;
@@ -919,8 +939,9 @@ static int off_begin(off_case *c, char *held_layout, size_t held_cap, hunmin_ctx
     int hb = -1, hs = -1;
     c->boundary = off_layer(ctx, layout, latin, HUNMIN_COMMIT_AT_BOUNDARY, &hb);
     c->syllable = off_layer(ctx, layout, latin, HUNMIN_COMMIT_PER_SYLLABLE, &hs);
-    c->plain = off_plain_layer(ctx, layout);
-    if (!c->ic || !c->boundary || !c->syllable || !c->plain) {
+    c->plain = off_plain_layer(ctx, layout, HUNMIN_COMMIT_AT_BOUNDARY);
+    c->plain_syllable = off_plain_layer(ctx, layout, HUNMIN_COMMIT_PER_SYLLABLE);
+    if (!c->ic || !c->boundary || !c->syllable || !c->plain || !c->plain_syllable) {
         fprintf(stderr, "%s:%d: cannot build the drivers for layout '%s' (a layer for %s)\n", path, line, layout, OFF_LATIN_LAYOUT);
         off_free(c);
         return -1;
@@ -944,7 +965,7 @@ static int off_key(off_case *c, const char *path, int line, uint32_t base, uint3
     int fails = 0;
     /* A case that could not be built must fail here, not compare two empty
      * texts and report identity. */
-    if (!c->ic || !c->boundary || !c->syllable || !c->plain) {
+    if (!c->ic || !c->boundary || !c->syllable || !c->plain || !c->plain_syllable) {
         fprintf(stderr, "%s:%d: no drivers for this key -- the case did not build\n", path, line);
         return 1;
     }
@@ -973,6 +994,11 @@ static int off_key(off_case *c, const char *path, int line, uint32_t base, uint3
     char pcommit[1200], ppre[OFF_TEXT_CAP];
     snprintf(pcommit, sizeof pcommit, "%s", pres.commit ? pres.commit : "");
     snprintf(ppre, sizeof ppre, "%s", pres.preedit ? pres.preedit : "");
+    hunmin_key_result psres = {0, NULL, NULL};
+    const int pscons = hunmin_buffered_preedit_process_key(c->plain_syllable, base, shift, &psres) ? 1 : 0;
+    char pscommit[1200], pspre[OFF_TEXT_CAP];
+    snprintf(pscommit, sizeof pscommit, "%s", psres.commit ? psres.commit : "");
+    snprintf(pspre, sizeof pspre, "%s", psres.preedit ? psres.preedit : "");
 
     /* The consumed/declined answer is NOT compared: the maintainer ruled
      * 2026-11-27 that it is not a contract (docs/SPEC-MODES.md §ReqMode14 —
@@ -990,19 +1016,26 @@ static int off_key(off_case *c, const char *path, int line, uint32_t base, uint3
         if (!bcons) off_client_delete(c->bdel);
         if (!scons) off_client_delete(c->sdel);
         if (!pcons) off_client_delete(c->pdel);
+        if (!pscons) off_client_delete(c->psdel);
+        /* The 2026-12-26 FE18/#509 ruling applies the delivered-prefix
+         * exception to syllable delivery checkpoints too: a BackSpace over
+         * already-delivered text keeps the client/path behavior while the layer
+         * restores its own snapshot state. From this key on the syllable oracle
+         * is the feature-absent per-syllable layer, not the raw engine. */
+        if (c->syllable_checkpoint) c->syllable_delivery_backspace = true;
         c->seen_backspace = true;
     }
 
     if (off_append(c->odel, sizeof c->odel, ocopy) || off_append(c->bdel, sizeof c->bdel, bcommit) || off_append(c->sdel, sizeof c->sdel, scommit) ||
-        off_append(c->pdel, sizeof c->pdel, pcommit)) {
+        off_append(c->pdel, sizeof c->pdel, pcommit) || off_append(c->psdel, sizeof c->psdel, pscommit)) {
         fprintf(stderr, "%s:%d: accumulated text passed %d bytes -- raise OFF_TEXT_CAP\n", path, line, OFF_TEXT_CAP);
         return fails + 1;
     }
 
     /* The visible text: what the client already holds plus what is composing. */
-    char ovis[2 * OFF_TEXT_CAP], bvis[2 * OFF_TEXT_CAP], svis[2 * OFF_TEXT_CAP], pvis[2 * OFF_TEXT_CAP];
+    char ovis[2 * OFF_TEXT_CAP], bvis[2 * OFF_TEXT_CAP], svis[2 * OFF_TEXT_CAP], pvis[2 * OFF_TEXT_CAP], psvis[2 * OFF_TEXT_CAP];
     if (off_join(ovis, sizeof ovis, c->odel, opcopy) || off_join(bvis, sizeof bvis, c->bdel, bpre) || off_join(svis, sizeof svis, c->sdel, spre) ||
-        off_join(pvis, sizeof pvis, c->pdel, ppre)) {
+        off_join(pvis, sizeof pvis, c->pdel, ppre) || off_join(psvis, sizeof psvis, c->psdel, pspre)) {
         fprintf(stderr, "%s:%d: visible text passed %d bytes -- raise OFF_TEXT_CAP\n", path, line, 2 * OFF_TEXT_CAP);
         return fails + 1;
     }
@@ -1030,21 +1063,50 @@ static int off_key(off_case *c, const char *path, int line, uint32_t base, uint3
                     path, line, base, ovis, bvis);
         fails++;
     }
+    /* Per-syllable OFF oracle: the raw engine path stays byte-for-byte until a
+     * BackSpace follows a syllable delivery checkpoint; from that key on the
+     * oracle is the same per-syllable layer with the autoswitch feature absent
+     * (no second language, no English data), matching the boundary-layer
+     * exception and still catching any feature/data leak into the OFF path. */
+    const bool syllable_plain_oracle = c->syllable_delivery_backspace;
     (*checks)++;
-    if (strcmp(ovis, svis)) {
-        fprintf(stderr,
-                "%s:%d: OFF text differs at the per-syllable policy, key 0x%02x\n"
-                "    engine   ='%s'\n"
-                "    layer    ='%s'\n",
-                path, line, base, ovis, svis);
+    const bool syllable_engine_same = syllable_plain_oracle || !strcmp(ovis, svis);
+    const bool syllable_plain_same = !syllable_plain_oracle || !strcmp(psvis, svis);
+    if (!syllable_engine_same || !syllable_plain_same) {
+        if (!syllable_engine_same)
+            fprintf(stderr,
+                    "%s:%d: OFF text differs at the per-syllable policy from the engine before any delivery-checkpoint BackSpace, key 0x%02x\n"
+                    "    engine   ='%s'\n"
+                    "    layer    ='%s'\n",
+                    path, line, base, ovis, svis);
+        if (!syllable_plain_same)
+            fprintf(stderr,
+                    "%s:%d: OFF text differs at the per-syllable policy from the feature-absent layer after a delivery-checkpoint BackSpace, key 0x%02x\n"
+                    "    autoswitch=0 loaded ='%s'\n"
+                    "    feature absent      ='%s'\n",
+                    path, line, base, svis, psvis);
         fails++;
     }
     /* PER_SYLLABLE promises the engine's own delivery timing, so the per-key
-     * commit is part of the contract there and not merely a setting. */
+     * commit is part of the contract there and not merely a setting; after the
+     * delivery-checkpoint BackSpace it is compared against the feature-absent
+     * per-syllable layer instead of the raw engine. */
     (*checks)++;
-    if (strcmp(ocopy, scommit)) {
-        fprintf(stderr, "%s:%d: per-syllable commit differs at key 0x%02x: engine='%s' layer='%s'\n", path, line, base, ocopy, scommit);
+    if (strcmp(syllable_plain_oracle ? pscommit : ocopy, scommit)) {
+        fprintf(stderr, "%s:%d: per-syllable commit differs at key 0x%02x (%s='%s' layer='%s')\n", path, line, base,
+                syllable_plain_oracle ? "feature-absent" : "engine",
+                syllable_plain_oracle ? pscommit : ocopy, scommit);
         fails++;
+    }
+    if (!backspace) {
+        if (scons && scommit[0]) {
+            c->syllable_checkpoint = true;
+        } else if (!scons) {
+            /* A declined non-BackSpace key is the layer boundary: it rebinds
+             * the snapshot stack, so a later BackSpace is not over this word's
+             * delivered prefix. */
+            c->syllable_checkpoint = false;
+        }
     }
     return fails;
 }
@@ -1066,16 +1128,20 @@ static int off_flush(off_case *c, const char *path, int line, long *checks) {
     const char *pc = hunmin_buffered_preedit_commit_word(c->plain);
     char pcopy[OFF_TEXT_CAP];
     snprintf(pcopy, sizeof pcopy, "%s", pc ? pc : "");
+    const char *psc = hunmin_buffered_preedit_commit_word(c->plain_syllable);
+    char pscopy[OFF_TEXT_CAP];
+    snprintf(pscopy, sizeof pscopy, "%s", psc ? psc : "");
     if (off_append(c->odel, sizeof c->odel, ocopy) || off_append(c->bdel, sizeof c->bdel, bcopy) || off_append(c->sdel, sizeof c->sdel, scopy) ||
-        off_append(c->pdel, sizeof c->pdel, pcopy)) {
+        off_append(c->pdel, sizeof c->pdel, pcopy) || off_append(c->psdel, sizeof c->psdel, pscopy)) {
         fprintf(stderr, "%s:%d: accumulated text passed %d bytes at the flush\n", path, line, OFF_TEXT_CAP);
         return fails + 1;
     }
     (*checks)++;
     const bool boundary_plain_totals = !strcmp(c->bdel, c->pdel);
     const bool boundary_engine_totals = c->seen_backspace || !strcmp(c->odel, c->bdel);
-    const bool syllable_engine_totals = !strcmp(c->odel, c->sdel);
-    if (!boundary_plain_totals || !boundary_engine_totals || !syllable_engine_totals) {
+    const bool syllable_engine_totals = c->syllable_delivery_backspace || !strcmp(c->odel, c->sdel);
+    const bool syllable_plain_totals = !c->syllable_delivery_backspace || !strcmp(c->sdel, c->psdel);
+    if (!boundary_plain_totals || !boundary_engine_totals || !syllable_engine_totals || !syllable_plain_totals) {
         if (!boundary_plain_totals)
             fprintf(stderr,
                     "%s:%d: OFF delivered totals differ at the boundary policy from the feature-absent layer after the flush\n"
@@ -1090,10 +1156,16 @@ static int off_flush(off_case *c, const char *path, int line, long *checks) {
                     path, line, c->odel, c->bdel);
         if (!syllable_engine_totals)
             fprintf(stderr,
-                    "%s:%d: OFF delivered totals differ at the per-syllable policy after the flush\n"
+                    "%s:%d: OFF delivered totals differ at the per-syllable policy from the engine before any delivery-checkpoint BackSpace, after the flush\n"
                     "    engine          ='%s'\n"
                     "    syllable policy ='%s'\n",
                     path, line, c->odel, c->sdel);
+        if (!syllable_plain_totals)
+            fprintf(stderr,
+                    "%s:%d: OFF delivered totals differ at the per-syllable policy from the feature-absent layer after a delivery-checkpoint BackSpace, after the flush\n"
+                    "    autoswitch=0 loaded ='%s'\n"
+                    "    feature absent      ='%s'\n",
+                    path, line, c->sdel, c->psdel);
         fails++;
     }
     return fails;
@@ -1196,6 +1268,8 @@ static int check_off_files(hunmin_ctx *ctx, const char *const *paths, int npaths
             hunmin_ic_set_option(c.ic, "caps", 0);
             hunmin_buffered_preedit_set_option(c.boundary, "caps", 0);
             hunmin_buffered_preedit_set_option(c.syllable, "caps", 0);
+            hunmin_buffered_preedit_set_option(c.plain, "caps", 0);
+            hunmin_buffered_preedit_set_option(c.plain_syllable, "caps", 0);
         }
         for (char *cursor = txt;;) {
             char *s = next_line(&cursor);
