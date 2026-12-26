@@ -22,6 +22,7 @@ typedef struct {
 } hm_state;
 
 hm_expr *hm_expr_parse(const char *s, char *err, size_t errlen);
+hm_expr *hm_expr_clone(const hm_expr *e);
 int hm_expr_eval(const hm_expr *e, hm_state st); /* 0/1 */
 void hm_expr_free(hm_expr *e);
 

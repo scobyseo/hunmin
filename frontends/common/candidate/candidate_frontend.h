@@ -26,6 +26,19 @@ extern "C" {
 
 typedef struct hunmin_candidate_frontend hunmin_candidate_frontend;
 
+/* Shared deferred mixed scheduler hooks (#339). The frontend common glue owns
+ * the job sequence and request lifetime; host adapters supply an off-thread
+ * worker + owner-post mechanism through this table. submit/cancel run on the
+ * owner thread; post_owner schedules hunmin_candidate_frontend_mixed_complete
+ * on the owner thread. */
+typedef struct hunmin_candidate_mixed_hooks {
+    void *user;
+    int (*submit)(void *user, uint64_t job_seq, hunmin_mixed_request *req);
+    void (*cancel)(void *user, uint64_t job_seq);
+    int (*post_owner)(void *user, uint64_t job_seq, hunmin_mixed_request *req);
+    void (*ui_refresh)(void *user, uint64_t list_generation);
+} hunmin_candidate_mixed_hooks;
+
 typedef struct hunmin_candidate_host {
     void *user;
     /* Deliver precomposed commit text to the client (non-empty text only). */
@@ -171,6 +184,37 @@ int hunmin_candidate_frontend_prepare(hunmin_candidate_frontend *cf);
 /* Refresh/present the FE24 list from the engine and write an FE25 suggestion
  * round when enabled. Returns shown row count (0 when closed/absent). */
 int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf);
+/* Register/clear the deferred mixed worker hooks; NULL disables scheduling
+ * (the key path then skips mixed entirely). submit/cancel run on the owner
+ * thread; submit return convention:
+ *   0 not accepted (glue drops the request fail-closed),
+ *   1 accepted; the worker owns the scheduler request ref and, after compute
+ *     reaches completed, calls hunmin_candidate_frontend_mixed_post_owner()
+ *     from its worker thread (the production path). If post_owner returns 1
+ *     the owner-thread callback owns that ref and must call
+ *     hunmin_candidate_frontend_mixed_complete() and then release the ref;
+ *     if it returns 0 the worker releases the ref itself. Cancellation/stop
+ *     without completion releases the ref without posting.
+ *   2 compute completed inline; shared glue invokes the post_owner hook
+ *     itself on the owner thread with the same ownership rule.
+ * post_owner must only schedule/enqueue owner-thread work (never run mixed
+ * prepare/commit on the worker thread) and must be drop-safe after teardown. */
+int hunmin_candidate_frontend_set_mixed_hooks(hunmin_candidate_frontend *cf,
+                                              const hunmin_candidate_mixed_hooks *hooks);
+/* Worker-thread bridge that invokes the registered post_owner hook. Requires
+ * the host's submit to have started a worker whose lifetime is joined before
+ * hunmin_candidate_frontend_free; the bridge checks registry liveness under
+ * the shared registry lock and returns 0 for an unregistered/freed frontend
+ * or when the hook declines (caller releases the scheduler request ref). */
+int hunmin_candidate_frontend_mixed_post_owner(hunmin_candidate_frontend *cf,
+                                               uint64_t job_seq,
+                                               hunmin_mixed_request *req);
+/* Owner-thread completion callback for the deferred mixed worker; validates
+ * job_seq/layer state, runs staged prepare -> FE25 precommit -> commit publish
+ * (fail-closed on any precommit failure) and swaps the preallocated view. */
+void hunmin_candidate_frontend_mixed_complete(hunmin_candidate_frontend *cf,
+                                              uint64_t job_seq,
+                                              hunmin_mixed_request *req);
 
 /* View accessors. */
 const hunmin_candidate_view *hunmin_candidate_frontend_view(const hunmin_candidate_frontend *cf);

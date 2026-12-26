@@ -31,7 +31,7 @@ fixture pins canonical bytes, field caps and the measured maximum line length.
 | `t` | number | uint64 ms | monotonic ms since the shared session origin at suggestion |
 | `dt` | number | uint64 ms | suggestion→final outcome event (word boundary for `kept`/`dismissed`/`retyped`, undo press, switch, or close); `18446744073709551615` while pending or unknown-time |
 | `sd` | number | optional uint64 ms | suggestion→selection (ms); present iff a selection occurred, including a selected-uncommitted `pending` record |
-| `lat` | number | uint64 µs | candidate computation latency (see §1.3) |
+| `lat` | number | uint64 µs | candidate computation latency (see §1.3; for deferred-publish replacement, suggestion→FE25 precommit) |
 | `mv` | string(1–48) | ASCII | model/rules version identifier |
 | `sf` | string | `physical` \| `onscreen` | surface |
 | `fe` | string | `tsf` \| `fcitx5` \| `ibus` \| `android` | producing frontend |
@@ -133,6 +133,37 @@ precision proxy is `rounds_kept / rounds_selected` (§5). A selected multi-candi
 round contributes one selected round, not one dismissed candidate; `not-chosen`
 never enters dismissed/negative state.
 
+**2026-12-26 (#339 deferred-publish round replacement, design addition; no
+schema/field/ring-version change).** When a deferred mixed candidate publish
+would replace the candidate list shown for the same key event before any
+selection, frontends use an append-only session/writer operation
+`replace_shown_round_at_v2(session, round_handle, new_inputs, on, event_us)`
+(C and Kotlin mirror) as a **pre-commit step before the new list is published**
+(never after engine apply): it requires every existing member of that round to
+be `pending` and unselected; under the writer lock/transaction it atomically
+replaces the pending shown set with the staged new shown rows under the
+**same `sid`** and same suggestion timestamp/typed-word prefix hash `th` and
+`ew` (typed key log unchanged), updating `rk`/`on`, candidate fields and `lat`
+(elapsed from key suggestion to FE25 precommit), and returns the row seqs
+for the handle (reusing overlapping slots/seqs, appending fresh seqs for extra
+rows). It never writes a second round/`sid`, duplicate
+outcome rows or a second ingest unit; implementation stages the complete new ring image
+in a sibling temp file under the writer lock, fsyncs it, and atomically renames it over
+the ring (failure deletes the temp, leaving the original untouched; on Android API 24+
+`android.system.Os.rename` performs the atomic same-directory replace with no non-atomic
+fallback and no `java.nio.file`/API-26 dependency), so crash safety leaves either the old or
+new complete pending round readable, never both. If any member is already selected/final,
+the lock/write is unavailable or the replacement otherwise fails, the whole
+deferred publish is aborted fail-closed **before** engine publish/UI update:
+the previously shown list and epoch stay current and no new rows are displayed
+unrecorded. If there was no prior shown round, the new shown list is written
+once as one pending round in the same precommit step (failure aborts publish).
+A row not shown after replacement is discarded as pending (not a final
+outcome), and a pre-publish selection carrying an old list generation/epoch
+fails stale before this path. `lat` is the single FE25 latency value from key
+suggestion to final publish precommit, not key-refresh latency. Record schema
+v2, fields, order, ring layout and outcome enums are unchanged.
+
 ### 1.3 Enums, scales, consistency and hashing
 
 **Cause/position `cause`**: `none`, `physical-neighbour`,
@@ -181,7 +212,12 @@ bit 0x0020 means present in the key table. `kh` is present iff bit 0x0010 or
 0x0020 is set. `lat` starts immediately before
 the engine's candidate computation for a key/boundary and ends when the list is
 ready, on the same monotonic µs clock; saturation is `UINT64_MAX`, reserved for
-unknown if a platform cannot measure.
+unknown if a platform cannot measure. For the #339 deferred-publish replacement
+above, the single `lat` value is measured from the key-event suggestion
+(`suggestion_us`) to the FE25 precommit point (the last measured event) and is
+reported separately from key-path refresh latency; the subsequent infallible
+`mixed_commit_publish` and preallocated view swap are not included in `lat`
+and are measured separately; `t`/`wt`/`th`/`ew` remain tied to the key event.
 
 **Hashing (RFC 4231 HMAC-SHA-256, first 16 bytes, lowercase hex).** Each HMAC
 message is `label || 0x00 || payload`, where `label` is one of the literal ASCII
@@ -3112,8 +3148,15 @@ counts only records with the bit set, with canonical zeros and `UINT32_MAX`
 sentinels tallied under `canonical_zero`/`sentinel`), `kh_present` count,
 `ew_stats` (`zero`, nonzero, `_quantiles` and `eu=none` counts), and `ed_stats`
 (0/1/2/255 counts). Values are aggregates/quantiles, never per-record dumps.
-`lat` quantiles stay model refresh only; per-dimension latency uses the
-carrier's `lat` and the round's `dt`/`sd`.
+`lat` quantiles cover the recorded candidate-computation latency field: for
+ordinary key-path records this is the synchronous model refresh; for a #339
+deferred-publish replacement, `lat` is suggestion→FE25-precommit (worker
+compute + worker→owner post + owner staging + FE25 precommit/replacement,
+ending at the precommit point; the subsequent infallible
+`mixed_commit_publish` and view swap are not included in `lat` and are
+measured separately in the publish benchmark). Per-dimension latency uses the
+carrier's `lat` and the round's `dt`/`sd`; report deferred `lat` separately
+from key-refresh latency and do not label it refresh-only.
 
 **Provisional relative confidence (`confidence_stats`, #308 trial — not a
 ruling).** FE25 record schema stays v1: each shown record already carries
@@ -3674,7 +3717,10 @@ Device targets remain `[device]` pending: warm p95 <= 2 ms, no key > 5 ms, cold
 <= 10 ms with prepare off key path, RSS delta/peak and artifact size on the
 named emulator/phone (`docs/DESIGN-CANDIDATE-MODEL.md` §7.1). TSF
 installed-build total/handler/drain/refresh/record latency is `[person]`
-pending the latency log; ring `lat` is refresh only. Ingest overhead
+pending the latency log; ring `lat` is model refresh for ordinary key-path
+records and suggestion→precommit for deferred-publish replacement records (the
+infallible commit/view swap after precommit is excluded and measured
+separately). Ingest overhead
 (`ingest_us`: ring walk + state apply + one snapshot write + provider publish
 + drained keys) is not yet a record field; measure it by the C sink/hook
 benchmark and frontend path against the key-latency budget before any
@@ -3847,7 +3893,8 @@ test results are in `docs/IMPLEMENTATION-464.md`.
 
 This addendum extends the record contract for the FE24/FE25 Latin composing layer described in `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` §6/§13; it does not change v1 records. Latin-layer rounds exist only while autoswitch is ON (maintainer clarification recorded in `docs/SPEC-MODES.md` §ReqMode8); autoswitch OFF keeps existing behavior and writes no Latin-layer rounds.
 
-- **v2 fields:** `cl` candidate language (`hangul`|`latin`), `co` opposite-language flag (`co == (cl != mode ? 1 : 0)`), `ck` candidate source kind (`lexicon`/`dictionary`/`command`/`compound`/`ending`/`user`/`other`; added and learned entries are `user`), `cf` displayed relative confidence percent (0..100 for `shown=1`, 255 only for `shown=0`/`oc=not-shown`), `cv` confidence formula id (closed known set; initial `relative-shown-softmax-v2`; unknown id fails closed), `mc` mode-switch result (`none`|`hangul`|`latin`|`unknown`; `mc=none` for `oc=pending`). `sc` is the existing score unchanged. Record v2 stays in ring schema 2; readers accept v1/v2 in mixed rings and old readers fail closed on v2.
+- **v2 fields:** `cl` candidate language (`hangul`|`latin`; for a mixed-script candidate it is the active composing-layer language, `latin` in the Latin layer, while `ck=mixed` marks the mixed script — no third `cl` value in the approved convention), `co` opposite-language flag (`co == (cl != mode ? 1 : 0)`), `ck` candidate source kind (`lexicon`/`dictionary`/`command`/`compound`/`ending`/`user`/`mixed`/`other`; added and learned entries are `user`; `mixed` is the 2026-12-26 #339 Latin-layer Latin stem + Korean particle candidate), `cf` displayed relative confidence percent (0..100 for `shown=1`, 255 only for `shown=0`/`oc=not-shown`), `cv` confidence formula id (closed known set; initial `relative-shown-softmax-v2`; unknown id fails closed), `mc` mode-switch result (`none`|`hangul`|`latin`|`unknown`; `mc=none` for `oc=pending`). `sc` is the existing score unchanged. Record v2 stays in ring schema 2; readers accept v1/v2 in mixed rings and old readers fail closed on v2.
+- **Mixed stem+particle candidates (2026-12-26 #339, maintainer-ruled additive record v2 representation):** a `ck=mixed` record requires `mode=latin`, `cl=latin`, `co=0`, `ok=completion` with `cause=none, eu=none, ei=255, ep=none, ew=0, ed=0`. For `mc`/`oc`: `oc=kept`, `pending`, `not-chosen`, `not-shown`, `dismissed`, `retyped` and `backspace-undone` require `mc=none`; `oc=unknown` allows `mc=none` or `mc=unknown` (never `mc=hangul`/`latin`); `oc=mode-switched` keeps the existing `mc=hangul`/`latin`/`unknown` matrix only for an unrelated mode change before settlement and is never caused by mixed selection (`mc=unknown` is therefore allowed on `oc=unknown` or `oc=mode-switched` only). Inconsistent combinations (`mode=hangul`, `cl=hangul`, `co=1`, `ok=typo`, contradictory metadata, `mc=hangul`/`latin` on any outcome other than the unrelated `oc=mode-switched` matrix case, or `mc=unknown` on an outcome other than `oc=unknown` or `oc=mode-switched`) are rejected fail closed by all C/Kotlin/Python validators, writers and readers. Existing v2 readers without `mixed` reject the unknown `ck` fail closed; the record layout/version and ring are unchanged in the approved additive-v2 option (maintainer ruling 2026-12-26 recorded in `docs/SPEC-FRONTEND.md` §FE24), with the settled decisions and full invariants in `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Settled decisions and verification.
 - **Layout fields (`lay`/`llay`):** `lay` keeps its existing contract — Hangul layout id on physical surfaces; on-screen it is the keypad definition id (FE20), never a desktop id and never replaced by a Latin layout in Latin rounds. `llay` is the optional Latin layout id; it is **required when `mode=latin`** (the active Latin layout id, e.g. `us-qwerty`), is not a duplicate of `lay` (on-screen `lay` stays the FE20 keypad definition id), and remains optional for Hangul rounds. Key identity/HMAC `suggestion1:layout` and the key-code namespace continue to use `lay`; `by_layout`/reader groups also record `mode`/`llay` so Latin-round reports are distinguishable. Latin rounds have no personal key-feature fields (`fm` key-frequency/key-recency bits clear, `kh` absent), so the key-code namespace is unchanged.
 - **Latin typo metadata:**
   - A Latin completion keeps the existing completion consistency: `ok=completion`, `cause=none`, `eu=none`, `ei=255`, `ep=none`, `ew=0`, `ed=0` (e.g. `opencod`->`opencode`, `/qu`->`/quit`).

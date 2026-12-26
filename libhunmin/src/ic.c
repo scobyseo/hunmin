@@ -594,6 +594,56 @@ void hunmin_ic_free(hunmin_ic *ic) {
     free(ic);
 }
 
+char *hm_ic_replay_layout_slice(const hm_layout *L, const uint32_t *pairs,
+                                size_t start, size_t count) {
+    if (!L || !pairs) return NULL;
+    hunmin_ic ic;
+    memset(&ic, 0, sizeof ic);
+    ic.L = (hm_layout *)L;
+    ic.ctx = NULL;
+    buf_clear(&ic.b);
+    memset(ic.flag_ovr, -1, sizeof ic.flag_ovr);
+    flags_rebuild(&ic);
+    ic.opt_auto_reorder = false;
+    ic.opt_combi_on_double = false;
+    ic.opt_non_choseong_combi = true;
+    char *out = malloc(1);
+    if (!out) return NULL;
+    size_t n = 0, cap = 1;
+    out[0] = 0;
+    for (size_t i = 0; i < count; i++) {
+        size_t p = (start + i) * 2;
+        hunmin_ic_process_key(&ic, pairs[p], pairs[p + 1]);
+        const char *c = hunmin_ic_commit(&ic);
+        size_t cl = c ? strlen(c) : 0;
+        if (cl) {
+            if (n + cl + 1 > cap) {
+                size_t nc = cap ? cap : 64;
+                while (nc < n + cl + 1) nc *= 2;
+                char *np = realloc(out, nc);
+                if (!np) { free(out); return NULL; }
+                out = np; cap = nc;
+            }
+            memcpy(out + n, c, cl);
+            n += cl; out[n] = 0;
+        }
+    }
+    const char *pre = hunmin_ic_preedit(&ic);
+    size_t pl = pre ? strlen(pre) : 0;
+    if (pl) {
+        if (n + pl + 1 > cap) {
+            size_t nc = cap ? cap : 64;
+            while (nc < n + pl + 1) nc *= 2;
+            char *np = realloc(out, nc);
+            if (!np) { free(out); return NULL; }
+            out = np; cap = nc;
+        }
+        memcpy(out + n, pre, pl);
+        n += pl; out[n] = 0;
+    }
+    return out;
+}
+
 bool hunmin_ic_process(hunmin_ic *ic, uint32_t ch) {
     if (!ic) return false;
     ic->preedit[0] = 0;

@@ -2068,6 +2068,78 @@ TEST_F(SuggestionTest, LatinOffIdentityNoLatinCandidates) {
     Teardown();
 }
 
+/* 16b. #339 mixed Latin stem + Korean particle candidate through the shared
+ * TSF deferred candidate path: candidate/3 schedules the mixed pass off the
+ * key thread and publishes on the owner thread after FlushPendingDocWrites;
+ * shown precomposed, chosen with no mode switch, FE25 ck=mixed record; absent
+ * under autoswitch OFF. Uses the committed candidate/3 engine data root. */
+TEST_F(SuggestionTest, MixedStemParticleCandidateOnAndOff) {
+    const char *kSampleEun = "sample\xEC\x9D\x80";
+    _putenv_s("HUNMIN_TSF_AUTOSWITCH", "1");
+    _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
+    _putenv_s("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", "8");
+    Begin("sin3-p2-basic");
+    ASSERT_TRUE(Snap().autoswitch);
+    BOOL toggleEat = FALSE;
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL, &toggleEat);
+    ASSERT_FALSE(Snap().hangulMode);
+    TypeSug("samplejgs");
+    HunminTsfSnapshot s = Snap();
+    for (int attempt = 0; attempt < 400 && !s.suggestActive; ++attempt) {
+        Flush();
+        s = Snap();
+        if (!s.suggestActive)
+            Sleep(5);
+    }
+    ASSERT_TRUE(s.suggestActive) << "mixed candidate row is shown on the TSF surface";
+    int mixedRow = -1;
+    for (size_t i = 0; i < s.suggestRows.size(); ++i)
+        if (s.suggestRows[i] == std::string(kSampleEun)) mixedRow = (int)i;
+    std::string rowsDump;
+    for (const auto &r : s.suggestRows) rowsDump += "[" + r + "]";
+    ASSERT_GE(mixedRow, 0) << "samplejgs offers sample\xEC\x9D\x80, rows=" << rowsDump;
+    ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, mixedRow));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kSampleEun));
+    EXPECT_FALSE(Snap().hangulMode) << "mixed selection keeps the Latin mode";
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(Snap().layer), -1);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    {
+        RingViewV2 rv = ReadRingV2();
+        ASSERT_TRUE(rv.ok);
+        const hunmin_suggestion_record_v2 *kept = LatestKeptV2(rv);
+        ASSERT_NE(kept, nullptr);
+        EXPECT_STREQ("latin", kept->v1.mode);
+        EXPECT_STREQ("latin", kept->cl);
+        EXPECT_EQ(kept->co, 0);
+        EXPECT_STREQ("mixed", kept->ck);
+        EXPECT_STREQ("none", kept->mc);
+        EXPECT_STREQ("completion", kept->v1.ok);
+        EXPECT_STREQ("relative-shown-softmax-v2", kept->cv);
+    }
+#endif
+    Teardown();
+
+    /* OFF Latin identity: no mixed candidate/row/record. */
+    _putenv_s("HUNMIN_TSF_AUTOSWITCH", "0");
+    Begin("sin3-p2-basic");
+    ASSERT_FALSE(Snap().autoswitch);
+    toggleEat = FALSE;
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL, &toggleEat);
+    ASSERT_FALSE(Snap().hangulMode);
+    TypeSug("samplejgs");
+    Flush();
+    Sleep(50);
+    Flush();
+    s = Snap();
+    EXPECT_FALSE(s.suggestActive) << "OFF Latin layer presents no mixed candidate";
+    EXPECT_EQ(s.suggestEngineCount, 0);
+    EXPECT_EQ(s.suggestShownCount, 0);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    EXPECT_FALSE(ReadRing().ok) << "OFF Latin layer writes no mixed FE25 record";
+#endif
+    Teardown();
+}
+
 /* 17. Person-owned user dictionary loaded at layer creation/rebuild. */
 TEST_F(SuggestionTest, UserDictionaryLoadedAtLayerRebuild) {
     const std::string dict = (localApp_ / "user-words.txt").string();

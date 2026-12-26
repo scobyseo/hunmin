@@ -12,6 +12,8 @@
  */
 package org.hunmin.ime
 
+import android.os.Build
+import android.system.Os
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
@@ -152,6 +154,11 @@ internal class SuggestionRecordWriter(
         private const val UINT32_MAX = 4294967295UL
         private const val UINT64_MAX = ULong.MAX_VALUE
 
+        /** Test-only failure injection for the staged-replace rename (API 24
+         *  devices use android.system.Os.rename; desktop JVM tests use a
+         *  reflective ATOMIC_MOVE host path). */
+        @Volatile internal var testAtomicMoveOverride: ((File, File) -> Boolean)? = null
+
         private val ENUMS = mapOf(
             "sf" to setOf("physical", "onscreen"),
             "fe" to setOf("tsf", "fcitx5", "ibus", "android"),
@@ -172,7 +179,7 @@ internal class SuggestionRecordWriter(
         private val CL_VALUES = setOf("hangul", "latin")
         private val CK_VALUES = setOf(
             "lexicon", "dictionary", "command", "compound", "ending", "user",
-            "other"
+            "mixed", "other"
         )
         private val MC_VALUES = setOf("none", "hangul", "latin", "unknown")
         private val CV_VALUES = setOf(CONFIDENCE_FORMULA)
@@ -468,6 +475,22 @@ internal class SuggestionRecordWriter(
                 if (r.mode == "latin" && r.ok == "typo" &&
                     (r.cause in setOf("digit-in-word", "space-in-word") ||
                         r.eu == "syllable")) return "latin-typo"
+                if (ck == "mixed") {
+                    // FE25 2026-12-26 (#339): mixed stem+particle correlations.
+                    if (r.mode != "latin") return "mixed-mode"
+                    if (cl != "latin") return "mixed-cl"
+                    if (co != 0) return "mixed-co"
+                    if (r.ok != "completion") return "mixed-ok"
+                    if (r.cause != "none" || r.eu != "none" || r.ei != 255 ||
+                        r.ep != "none" || r.ew != 0 || r.ed != 0) return "mixed-meta"
+                    when (r.oc) {
+                        "mode-switched" -> if (mc !in setOf("hangul", "latin", "unknown"))
+                            return "mixed-mc"
+                        "unknown" -> if (mc !in setOf("none", "unknown"))
+                            return "mixed-mc"
+                        else -> if (mc != "none") return "mixed-mc"
+                    }
+                }
             }
             return null
         }
@@ -940,6 +963,7 @@ internal class SuggestionRecordWriter(
 
     private fun removeRingAndState(d: File) {
         File(d, RING_FILE).delete()
+        File(d, "$RING_FILE.tmp").delete()
         File(d, STATE_A).delete()
         File(d, STATE_B).delete()
     }
@@ -1266,6 +1290,239 @@ internal class SuggestionRecordWriter(
         return result
     }
 
+    /** #339 deferred-publish FE25 precommit: atomically replace a pending,
+     *  unselected round with staged rows under the same sid/suggestion time/
+     *  typed-word hash (new rk/on/candidate fields, lat suggestion->precommit).
+     *  On any validation/write failure the previous pending round stays
+     *  readable and no partial new round is left; returns true on success. */
+    private fun replaceRingTempMove(temp: File, target: File): Boolean {
+        val override = testAtomicMoveOverride
+        if (override != null) {
+            return try { override(temp, target) } catch (_: Throwable) { false }
+        }
+        return platformAtomicMove(temp, target)
+    }
+
+    /** Same-directory atomic rename that replaces an existing ring image.
+     *  Android minSdk 24 always has android.system.Os.rename (API 21+, POSIX
+     *  rename(2)), so no java.nio.file (API 26) reference exists in the APK
+     *  bytecode path. On the desktop JVM unit-test host only (SDK_INT 0 in
+     *  the stubbed test runtime) reflection requires ATOMIC_MOVE; there is no
+     *  silent non-atomic fallback: any failure returns false so the caller
+     *  deletes the sibling temp and keeps the old ring untouched. */
+    internal fun platformAtomicMove(temp: File, target: File): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            return try {
+                Os.rename(temp.absolutePath, target.absolutePath)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+        return hostAtomicMoveViaReflection(temp, target)
+    }
+
+    private fun hostAtomicMoveViaReflection(temp: File, target: File): Boolean {
+        return try {
+            val files = Class.forName("java.nio.file.Files")
+            val path = Class.forName("java.nio.file.Path")
+            val copyOption = Class.forName("java.nio.file.CopyOption")
+            val stdCopy = Class.forName("java.nio.file.StandardCopyOption")
+            val opts = java.lang.reflect.Array.newInstance(copyOption, 2)
+            val replace = stdCopy.getMethod("valueOf", String::class.java)
+                .invoke(null, "REPLACE_EXISTING")
+            val atomic = stdCopy.getMethod("valueOf", String::class.java)
+                .invoke(null, "ATOMIC_MOVE")
+            java.lang.reflect.Array.set(opts, 0, replace)
+            java.lang.reflect.Array.set(opts, 1, atomic)
+            val toPath = File::class.java.getMethod("toPath")
+            val move = files.getMethod(
+                "move", path, path, opts.javaClass,
+            )
+            move.invoke(null, toPath.invoke(temp), toPath.invoke(target), opts)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun replaceShownRoundAtV2(
+        handle: RoundHandle,
+        newInputs: List<SuggestionInput>,
+        on: Int,
+        eventUs: ULong,
+    ): Boolean {
+        if (!enabled || secureActive || newerSchema) return false
+        if (on !in 1..8 || handle.on !in 1..8 || newInputs.size < on) return false
+        if (handle.failed) return false
+        val d = dir ?: return false
+        if (!d.isDirectory) return false
+        var ok = false
+        withLock(true) {
+            if (!installExistingKeyFromDisk(d)) return@withLock
+            val kid = keyId ?: return@withLock
+            val lease = vault.acquire() ?: return@withLock
+            val k = lease.key
+            try {
+                val (lr, raf) = readHeaderAndRing(d, kid)
+                if (lr == null || raf == null) return@withLock
+                val temp = File(d, "$RING_FILE.tmp")
+                var moved = false
+                try {
+                    val h = lr.header
+                    val nold = handle.on
+                    val oldrecs = Array(nold) { _ -> null as SuggestionRecord? }
+                    for (i in 0 until nold) {
+                        val seq = handle.seqs[i].toULong()
+                        if (seq == 0uL || seq <= h.ingestSeq || seq > h.writeSeq)
+                            return@withLock
+                        val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                        val off = 256L + index.toLong() * SLOT_BYTES
+                        val slot = ByteArray(SLOT_BYTES)
+                        readAt(raf, off, slot)
+                        val (st, rec) = decodeSlot(slot, index, kid)
+                        if (st != 1 || rec == null || rec.seq != seq ||
+                            rec.oc != "pending" || rec.sd != null || rec.sid != handle.sid)
+                            return@withLock
+                        oldrecs[i] = rec
+                    }
+                    val t0 = oldrecs[0] ?: return@withLock
+                    var oldMaxSeq = 0uL
+                    for (i in 1 until nold) {
+                        val r = oldrecs[i] ?: return@withLock
+                        if (r.sid != t0.sid || r.th != t0.th || r.t != t0.t ||
+                            r.ew != t0.ew || r.mv != t0.mv || r.mode != t0.mode ||
+                            r.lay != t0.lay)
+                            return@withLock
+                    }
+                    for (i in 0 until nold) {
+                        val s = handle.seqs[i].toULong()
+                        if (s > oldMaxSeq) oldMaxSeq = s
+                    }
+                    /* Pending round is the ring tail; shrinking writeSeq is
+                     * safe only when no unrelated newer row follows it. */
+                    if (oldMaxSeq != h.writeSeq) return@withLock
+                    val newrecs = ArrayList<SuggestionRecord>(on)
+                    for (i in 0 until on) {
+                        val inp = newInputs[i]
+                        val local = inp.copy(
+                            seq = (i + 1).toULong(), s = t0.s, wt = t0.wt, t = t0.t,
+                            dt = ULong.MAX_VALUE, sd = null, finalWord = null,
+                            oc = "pending", shown = 1, rk = i, on = on,
+                            lat = if (eventUs >= handle.suggestionUs)
+                                eventUs - handle.suggestionUs else 0uL,
+                            mc = "none",
+                        )
+                        val rec = buildRecord(k, local)
+                        if (rec.th != t0.th || rec.ew != t0.ew ||
+                            rec.sid != t0.sid || rec.mv != t0.mv ||
+                            rec.mode != t0.mode || rec.lay != t0.lay)
+                            return@withLock
+                        newrecs.add(rec)
+                    }
+                    val reuse = minOf(nold, on)
+                    val newseqs = ULongArray(on)
+                    val lines = ArrayList<String>(on)
+                    for (i in 0 until on) {
+                        if (i < reuse) {
+                            newseqs[i] = handle.seqs[i].toULong()
+                            val rec = newrecs[i].copy(
+                                seq = newseqs[i], ki = hex(kid))
+                            lines.add(renderRecord(rec))
+                        } else {
+                            newseqs[i] = h.writeSeq + (i - reuse + 1).toULong()
+                            val rec = newrecs[i].copy(
+                                seq = newseqs[i], ki = hex(kid))
+                            lines.add(renderRecord(rec))
+                        }
+                    }
+                    val headerChanged = on != nold
+                    // Stage the complete new ring image in a sibling temp file;
+                    // the original stays untouched until one atomic rename.
+                    val srcLen = raf.length()
+                    val image = ByteArray(FILE_BYTES)
+                    var copied = 0
+                    raf.seek(0)
+                    while (copied < srcLen && copied < FILE_BYTES) {
+                        val n = raf.read(image, copied,
+                            minOf(srcLen.toInt() - copied, FILE_BYTES - copied))
+                        if (n <= 0) break
+                        copied += n
+                    }
+                    for (i in 0 until reuse) {
+                        val seq = newseqs[i]
+                        val idx = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                        val enc = encodeSlot(lines[i])
+                        System.arraycopy(enc, 0, image,
+                            256 + idx * SLOT_BYTES, SLOT_BYTES)
+                    }
+                    for (i in reuse until on) {
+                        val seq = newseqs[i]
+                        val idx = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                        val off = 256 + idx * SLOT_BYTES
+                        // Do not leave a superseded old pending row in range.
+                        if (off + SLOT_BYTES <= image.size) {
+                            for (j in 0 until SLOT_BYTES) image[off + j] = 0
+                        }
+                        val enc = encodeSlot(lines[i])
+                        System.arraycopy(enc, 0, image,
+                            off, SLOT_BYTES)
+                    }
+                    if (on < nold) {
+                        for (i in on until nold) {
+                            val seq = handle.seqs[i].toULong()
+                            val idx = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                            val off = 256 + idx * SLOT_BYTES
+                            for (j in 0 until SLOT_BYTES) image[off + j] = 0
+                        }
+                    }
+                    if (headerChanged) {
+                        h.writeSeq = newseqs[on - 1]
+                        h.generation++
+                        if (h.generation == 0L) h.generation = 1L
+                        val newPos = 1 - lr.primaryPos
+                        val hb = encodeHeader(h)
+                        System.arraycopy(hb, 0, image, newPos * HEADER_BYTES, HEADER_BYTES)
+                        lr.primaryPos = newPos
+                    }
+                    RandomAccessFile(temp, "rw").use { traf ->
+                        traf.setLength(FILE_BYTES.toLong())
+                        traf.seek(0)
+                        traf.write(image)
+                        traf.fd.sync()
+                    }
+                    raf.close()
+                    // Original file is now closed; only a successful atomic
+                    // rename exposes the complete replacement.
+                    if (!replaceRingTempMove(temp, File(d, RING_FILE))) {
+                        temp.delete()
+                        return@withLock
+                    }
+                    moved = true
+                    for (i in 0 until nold) forgetPending(handle.seqs[i].toULong())
+                    if (pendingSid != handle.sid) {
+                        pending.clear(); pendingSid = handle.sid
+                    }
+                    for (i in 0 until on) {
+                        if (pending.size < 8)
+                            pending.add(PendingSuggestion(newseqs[i], handle.suggestionUs))
+                        handle.seqs[i] = newseqs[i].toLong()
+                    }
+                    for (i in on until 8) handle.seqs[i] = 0L
+                    handle.on = on
+                    ok = true
+                } catch (_: Exception) {
+                    ok = false
+                } finally {
+                    if (!moved) temp.delete()
+                    try { raf.close() } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {
+                ok = false
+            } finally { vault.release(lease) }
+        }
+        return ok
+    }
     /* Implicit new-round boundary: selected-uncommitted becomes unknown with
      * sd preserved (never kept); unselected becomes unknown. dt is derived
      * from the new suggestion's explicit suggestionUs for each pending member. */
@@ -1788,7 +2045,8 @@ internal class SuggestionRecordWriter(
             }
             d.listFiles()?.forEach { f ->
                 val n = f.name
-                if (n == RING_FILE || n == STATE_A || n == STATE_B) f.delete()
+                if (n == RING_FILE || n == "$RING_FILE.tmp" ||
+                    n == STATE_A || n == STATE_B) f.delete()
             }
             ok = true
         }

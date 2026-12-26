@@ -855,6 +855,9 @@ def main():
     ap.add_argument("--rust-docs")
     ap.add_argument("--requests")
     ap.add_argument("--flask")
+    ap.add_argument("--english-dict",
+                    help="explicit en-US dictionary input for the candidate/3 atomic marker "
+                         "(logical_id=path; logical id must be hunmin-en-us)")
     ap.add_argument("--pair", action="append", default=[])
     ap.add_argument("--out", required=True)
     ap.add_argument("--licence")
@@ -873,6 +876,8 @@ def main():
         pairs.append((surface, layout))
     if not args.sentences and not args.counts:
         raise SystemExit("need --sentences or --counts")
+    if not args.english_dict:
+        raise SystemExit("--english-dict hunmin-en-us=<path> is required for the atomic marker (candidate/3)")
     licence_terms = args.licence or ""
     if args.licence_file:
         licence_terms = pathlib.Path(args.licence_file).read_text(encoding="utf-8")
@@ -912,6 +917,7 @@ def main():
         "kfreq": args.kfreq, "krdict": args.krdict, "tldr": args.tldr,
         "dotfiles": args.dotfiles, "python_docs": args.python_docs,
         "rust_docs": args.rust_docs, "requests": args.requests, "flask": args.flask,
+        "english_dict": args.english_dict,
     }
     rec = cr.collect(rec_args)
     derived_rows = cr.select_derived(rec, lex["kept_words"], lex["freqs"], lex["word_id"])
@@ -945,14 +951,23 @@ def main():
         layout_hashes[layout_id] = int.from_bytes(h.digest()[:8], "little")
 
     cr.write_rules(outdir / "recognize-rules.json")
-    latin_count = cr.write_latin(outdir / "recognize-latin.bin", rec["latin"])
+    latin_count, latin_atomic_count = cr.write_latin(
+        outdir / "recognize-latin.bin", rec["latin"], rec.get("english_words"))
     ending_rows = cr._ending_rows(rec, include_suffixes=True)
     ko_forms_count, ko_endings_count = cr.write_ko(
         outdir / "recognize-ko.bin", rec["krdict"], ending_rows)
     cr.write_derived(outdir / "derived-ko.bin", nbase, derived_records, layout_hashes)
     seed_provenance = cr.build_ranking(pairs, args.model_version, outdir, layouts_info, correction_seed_for)
+    rules_sha256 = sha256_file(outdir / "recognize-rules.json")
+    ranking_sha256 = sha256_file(outdir / "ranking.json")
+    ko_particles_count = sum(1 for _t, _c, a, _d in ending_rows if a == 1)
+    ko_verbal_endings_count = sum(1 for _t, _c, a, _d in ending_rows if a == 6)
+    ko_suffixes_count = sum(1 for _t, _c, a, _d in ending_rows if a == 9)
 
-    inputs = inputs + rec["inputs"]
+    licence_inputs = inputs + rec["inputs"]
+    meta_inputs = list(licence_inputs)
+    if rec.get("english_input") is not None:
+        meta_inputs.append(rec["english_input"])
     source_note = args.source_note or ""
     if "man-pages" not in source_note:
         summary = ("; excluded sources: AI Hub 119 mixed-English list, man-pages 6.20, "
@@ -967,7 +982,7 @@ def main():
         "## Source",
         "",
     ]
-    for inp in inputs:
+    for inp in licence_inputs:
         lic_lines.append(f"- `{inp['source']}` ({inp['format']}, sha256 `{inp['sha256']}`)")
     lic_lines += [
         "",
@@ -1018,9 +1033,12 @@ def main():
                              "rare_keys": len(v["rare_keys"])} for k, v in errors.items()},
         "recognition": {
             "latin_entries": latin_count,
+            "latin_atomic_entries": latin_atomic_count,
             "ko_forms": ko_forms_count,
             "ko_endings": ko_endings_count,
-            "ko_suffixes": len(rec.get("suffixes") or {}),
+            "ko_particles": ko_particles_count,
+            "ko_verbal_endings": ko_verbal_endings_count,
+            "ko_suffixes": ko_suffixes_count,
             "derived_forms": len(derived_records),
             "base_words": nbase,
             "rejected": rec["rejected"],
@@ -1032,7 +1050,7 @@ def main():
         "generator": "tools/build-candidate-lexicon.py",
         "model_version": args.model_version,
         "source": {
-            "inputs": inputs,
+            "inputs": meta_inputs,
             "layout_hashes": {lid: info["layout_sha256"] for lid, info in layouts_info.items()},
             "public_data_only": True,
             "personal_text_read": False,
@@ -1051,6 +1069,14 @@ def main():
                 "suffixes": "krdict pos=접사 leading-hyphen suffix forms (stripped, KO_FORM-valid, <=6 syllables) written as recognize-ko.bin ending rows with allow=nominal|adverb, condition=any and count=lexicon frequency of the stripped form (fallback 1); excluded from derived-ko.bin materialisation and recognised dynamically by stem+suffix decomposition",
                 "contractions": "recognize-rules.json korean.contractions declares data rules; coda_n strips a final modern Hangul syllable's coda ㄴ when the stripped form is a recognised lexicon word, ko_form standalone word or user word",
                 "segmentation": "recognize-rules.json korean.segmentation bounds a deterministic DP that splits an unrecognised Hangul reading of at least min_total_len syllables into 2..max_segments recognised pieces (min_segment_len syllables each, bounded max_work) in the Latin/English composing layer only; commit keeps the typed reading without inserted spaces and parts are reported for diagnostics",
+                "mixed": {
+                    "rules": "recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); subset class match; exact NFC form; condition not evaluated on Latin stem; ranked competition with whole interpretations; deferred off key path; min_typed_keys gate",
+                    "particle_rows": "recognize-ko.bin ending/particle rows from kfreq-particles (allow=1)",
+                    "key_mapping": "runtime replay through active layouts; no stored particle key map",
+                    "atomic_rows": "recognize-latin.bin version 2 class bit 0x04 atomic/non-combinable; command/code tokens absent from modes/en-US.json; excludes compound-decomposition parts only",
+                    "rules_sha256": rules_sha256,
+                    "ranking_sha256": ranking_sha256,
+                },
                 "provenance": "logical source ids + SHA-256 only; no machine-local paths; raw inputs stay outside the repository",
                 "files": {
                     name: {**info, "model_version": args.model_version}

@@ -20,9 +20,9 @@ internal class RoundHandle(
     val sid: ULong,
     val suggestionUs: ULong,
     val epoch: ULong,
-    val on: Int,
+    var on: Int,
 ) {
-    internal val seqs = LongArray(on) // 0 = not written yet / failed
+    internal val seqs = LongArray(8) // 0 = not written yet / failed
     @Volatile internal var failed: Boolean = false
 }
 
@@ -103,6 +103,22 @@ internal interface SuggestionRecordIntegration {
     fun setEnabled(enabled: Boolean, eventUs: ULong) = setEnabled(enabled)
     fun suggestionRound(
         sid: ULong, suggestionUs: ULong, wallMs: ULong, inputs: List<SuggestionInput>,
+    ): RoundHandle? = null
+    /* #339 deferred-publish FE25 precommit: atomically replace the pending
+     * shown round with the staged rows (same sid/t/th, new rk/on/fields/lat). */
+    fun replaceShownRoundAtV2(
+        handle: RoundHandle, newInputs: List<SuggestionInput>, on: Int, eventUs: ULong,
+    ): Boolean = false
+    /** Fail-closed synchronous FE25 precommit (#339): map [round] and replace
+     *  the existing pending shown round (same sid/t/th/ew) before engine
+     *  publish. False leaves the old pending round readable and aborts. */
+    fun precommitReplaceShownRoundAtV2(
+        handle: RoundHandle, round: CandidateOfferRound, eventUs: ULong,
+    ): Boolean = false
+    /** Fail-closed synchronous FE25 precommit for a pre-publish empty list:
+     *  write one new pending round, returning its handle only when complete. */
+    fun precommitNewRoundAtV2(
+        round: CandidateOfferRound, offerUs: ULong, wallMs: ULong, eventUs: ULong,
     ): RoundHandle? = null
     fun select(handle: RoundHandle, rk: Int, sdMs: ULong?, eventUs: ULong): Boolean = false
     fun settle(

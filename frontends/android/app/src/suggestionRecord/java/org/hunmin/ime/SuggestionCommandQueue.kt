@@ -11,6 +11,7 @@
  */
 package org.hunmin.ime
 
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
@@ -37,6 +38,7 @@ internal class SuggestionCommandQueue(
         val epoch: ULong,
         val boundaryNewEpoch: ULong?,
         val action: () -> Unit,
+        val onSkip: (() -> Unit)? = null,
     )
 
     private fun submit(cmd: Cmd) {
@@ -47,11 +49,13 @@ internal class SuggestionCommandQueue(
                     cmd.action()
                 } else {
                     staleIgnored++
+                    cmd.onSkip?.invoke()
                 }
             } else if (cmd.epoch == executorEpoch) {
                 cmd.action()
             } else {
                 staleIgnored++
+                cmd.onSkip?.invoke()
             }
         }
     }
@@ -80,6 +84,50 @@ internal class SuggestionCommandQueue(
         val epoch = serviceEpoch
         submit(Cmd(epoch, null, { runWriteRound(h, inputs, wallMs, epoch) }))
         return h
+    }
+
+    fun replaceShownRoundAtV2(
+        handle: RoundHandle, newInputs: List<SuggestionInput>, on: Int, eventUs: ULong,
+    ): Boolean {
+        if (!localEnabled) return false
+        val epoch = serviceEpoch
+        val done = CompletableFuture<Boolean>()
+        try {
+            submit(Cmd(epoch, null, {
+                var ok = false
+                if (handleUsable(handle, epoch)) {
+                    ok = writer.replaceShownRoundAtV2(handle, newInputs, on, eventUs)
+                    if (!ok) failedCommands++
+                } else failedCommands++
+                done.complete(ok)
+            }, onSkip = { done.complete(false) }))
+        } catch (_: Throwable) {
+            return false
+        }
+        return try { done.get() } catch (_: Throwable) { false }
+    }
+
+    /** Synchronous single-round write for the pre-publish empty-list mixed
+     *  precommit (#339): returns the handle only after all rows wrote in FIFO
+     *  order; null on failure/epoch skip (caller aborts fail-closed). */
+    fun suggestionRoundSync(
+        sid: ULong, suggestionUs: ULong, wallMs: ULong, inputs: List<SuggestionInput>,
+    ): RoundHandle? {
+        if (!localEnabled || inputs.isEmpty() || inputs.size > 8) return null
+        val epoch = serviceEpoch
+        val h = RoundHandle(sid, suggestionUs, epoch, inputs.size)
+        val done = CompletableFuture<Boolean>()
+        try {
+            submit(Cmd(epoch, null, {
+                runWriteRound(h, inputs, wallMs, epoch)
+                val ok = !h.failed && (0 until inputs.size).all { h.seqs[it] != 0L }
+                done.complete(ok)
+            }, onSkip = { done.complete(false) }))
+        } catch (_: Throwable) {
+            return null
+        }
+        val ok = try { done.get() } catch (_: Throwable) { false }
+        return if (ok && !h.failed) h else null
     }
 
     private fun handleUsable(h: RoundHandle, epoch: ULong): Boolean {

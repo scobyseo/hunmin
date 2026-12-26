@@ -80,7 +80,7 @@ proposals for the implementation task.
 | `int hunmin_buffered_preedit_candidate_first_error(const hunmin_buffered_preedit *l, int i)` | 0-based position in the typed sequence for the first edit: substitution/deletion/insertion-extra/doubling/transposition (lower index)/rare-key = index of the affected typed key; omitted intended key = index where the missing key belongs (0..`len(T)`); -1 for completion/not applicable. |
 | `unsigned hunmin_buffered_preedit_candidate_guard(const hunmin_buffered_preedit *l, int i)` | Per-suggestion guard bits using the frozen values: bit 1 (2) `DIST0_FIRST_ENTRY` — this suggestion is the exact typed word kept first by the guard; 0 otherwise. |
 | `unsigned hunmin_buffered_preedit_candidate_list_guard(const hunmin_buffered_preedit *l)` | List-level guard state from the last refresh: bit 0 (1) `DIST0_FIRST_ACTIVE` (typed `T` was a valid lexicon word and guard was applied), bit 2 (4) `SUPPRESS_VALID_ACTIVE` (suppress-valid parameter on and `T` valid; list empty). These are engine bits; the FE25 `gm` field uses the mapped record bits 0x0001/0x0002 defined in `docs/DESIGN-SUGGESTION-RECORD.md` §467.1 and summarized in §6.2, never these raw values. |
-| `double hunmin_buffered_preedit_candidate_feature(const hunmin_buffered_preedit *l, int i, const char *name)` | The five canonical score/record feature names: `"edit_cost"`, `"frequency"`, `"recent"`, `"context"`, `"distance0"` (values defined in §6.1); unknown name or invalid index returns `NAN`. |
+| `double hunmin_buffered_preedit_candidate_feature(const hunmin_buffered_preedit *l, int i, const char *name)` | The five canonical score/record feature names: `"edit_cost"`, `"frequency"`, `"recent"`, `"context"`, `"distance0"` (values defined in §6.1); plus the #339 diagnostic mixed-row names `"mixed_row_allow"` and `"mixed_row_cond"` returning the selected `recognize-ko.bin` ending/particle row's `allow` mask and condition id for a mixed candidate (`0` outside a mixed candidate; recorded in `libhunmin/include/hunmin.h` and `docs/IMPLEMENTATION-456.md`). Any other unknown name or an invalid index returns `NAN`. |
 | `double hunmin_buffered_preedit_candidate_score(const hunmin_buffered_preedit *l, int i)` | Score of candidate `i`; `NAN` for invalid index. |
 | `double hunmin_buffered_preedit_candidate_margin(const hunmin_buffered_preedit *l)` | Score difference top-1 minus runner-up over the full non-empty post-guard, pre-truncation live list: `+INFINITY` only when exactly one live candidate exists before `candidate_max` truncation, finite when two or more exist even if `candidate_max=1` returns one entry, `NAN` when empty/suppressed (corrected in §11.2). |
 | `const char *hunmin_buffered_preedit_candidate_model_version(const hunmin_buffered_preedit *l)` | Public model/rule version from `meta.json`, plus `/<personal schema version>` or `/none`; `""` when no data is loaded, never NULL. |
@@ -104,7 +104,12 @@ personal-state change, and option changes affecting the model (`candidate_surfac
 (`candidate_select_key_0..7`, `candidate_select_shift_0..7`, legacy
 `candidate_select_key`/`candidate_select_shift`, and the removed
 `candidate_digit_select`) are routing-only and return before invalidation (§2.7).
-`refresh` replaces the list for the current generation.
+`refresh` replaces the list for the current generation. A successful candidate
+selection (`candidate_choose`/`candidate_choose_at`) also clears/consumes the
+word state and cancels any pending #339 mixed request via the shared job
+sequence (the deferred mixed contract in `docs/DESIGN-MIXED-STEM-PARTICLE.md`
+§Input-latency protection); `candidate_choose_at` clears any prior pending
+judgement at entry on stale/version-mismatch failure exactly as §3.3/`candidate_choose`.
 
 ### 2.3 Parameters, kinds and limits
 
@@ -808,6 +813,25 @@ recent candidates from §3.3. Data-default names (not layer options):
 - **Caching and async:** one refresh per key/generation; list cached and reused by
   accessors; no runtime replay, no full-lexicon scan, no radius-2 work. There is no
   asynchronous/idle search API in this implementation (radius 2 disabled).
+- **2026-12-26 later #339 revision (mixed pass off the key path, owner/worker
+  split):** the mixed Latin stem + particle split pass is not part of the
+  synchronous per-key refresh budget. The key path only performs an O(1) gate
+  and records a bounded pending snapshot when `N >= mixed.min_typed_keys`
+  (initial 3). Owner-thread state/list/context remain owner-thread-only: an
+  append-only request snapshot + refcounted prepared-data view is created on
+  the owner thread, a pure read-only `request_compute` runs on a host worker
+  with a resumable cursor (`next_suffix_len`/`evaluated_total`), and an
+  owner-thread `mixed_prepare_publish` stages after a generation match, FE25
+  precommits (or fails closed aborting publish), `mixed_commit_publish`
+  advances the layer/list generation (display epoch), and the owner thread
+  rebuilds the view atomically.
+  Frontends register explicit worker/owner-post/UI-refresh hooks
+  (`hunmin_candidate_mixed_hooks` in `docs/DESIGN-MIXED-STEM-PARTICLE.md`
+  §Input-latency protection); no compute runs on the owner event loop, and a
+  frontend without a worker hook skips the feature. Selection uses versioned
+  `candidate_choose_at` so pre-publish indices fail stale; FE25 uses the
+  single-round atomic replacement path. Moving the same synchronous cost to a
+  later key is not allowed; key handling latency is the constraint.
 
 ## 4. Lexicon and data
 
@@ -1059,6 +1083,31 @@ entry (`candidate_show_exact=0`), never auto-apply, and never compute ranking or
 provisional relative-confidence percentage defined in §11.2; fewer than two shown shows
 no percentage.
 
+**2026-12-26 later #339 revision (ranked competition, mixed display floor):**
+for new data (`candidate/3`) the blanket whole-reading suppression is replaced
+by ranked competition: valid mixed and whole-reading/other interpretations stay
+in the same ranked list, ordered most likely first by the shared score,
+source weights, `mixed_weight`/`mixed_bias` and available features/context,
+with no auto-apply. The exact typed-word guard still hides the exact typed entry
+when `candidate_show_exact=0` (it does not suppress mixed or other
+interpretations); with `candidate_show_exact=1` the exact typed entry keeps its
+existing exact-first order and mixed remains in the shown list. Each profile
+may carry optional finite `mixed_display_min_score`: a mixed candidate below
+that score floor is omitted from the shown list and produces no FE25 suggestion
+row, while other candidates are unaffected. The relative confidence formula
+(`relative-shown-softmax-v2`) is display-only and is not a threshold; threshold
+calibration and below-threshold behavior are defined in
+`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Ranking competition, collision evidence
+and display threshold. Legacy `candidate/2` `suppress_when_whole_recognized`
+remains honored by the updated engine. Numeric acceptance/precision/false-offer
+targets, minimum denominators, splits and who decides a measured candidate
+passes are specified there (provisional proposal pending maintainer ruling;
+`mixed_display_min_score` stays absent until approved/measured). Mixed and
+Latin candidates use neutral context/recent (no Korean word id), so competition
+currently relies on shared source weights/frequency/exactness and the other
+candidates' context/personal signals; generic opt-in Latin/mixed history is
+future work.
+
 ### 6.2 Record features FE25 needs
 
 The engine supplies suggestion facts; the frontend supplies session identity, monotonic
@@ -1069,7 +1118,7 @@ the bounded ring and the reader. Canonical names are frozen once for API and fix
 |---|---|
 | suggestion kind, cause class, first-error position | `candidate_kind` (`completion`/`correction`), `candidate_cause` (live enum in §2.2), `candidate_first_error` |
 | guard applied | mapped FE25 `gm` bits 0x0001/0x0002 from the engine guard/list bits (mapping summarized here and defined in `docs/DESIGN-SUGGESTION-RECORD.md` §467.1); the engine bits 1/2/4 are not copied raw and bit 4 is rejected by the record |
-| score features | `candidate_feature`: exactly `frequency`, `recent`, `context`, `edit_cost`, `distance0` (no alternate spellings); plus `candidate_score` and `candidate_margin` available for tuning |
+| score features | `candidate_feature`: canonical score/record names exactly `frequency`, `recent`, `context`, `edit_cost`, `distance0` (no alternate spellings); the #339 diagnostic names `mixed_row_allow`/`mixed_row_cond` are recognized for mixed-row inspection only (not FE25 score features; §2.2); unknown names return `NAN`; plus `candidate_score` and `candidate_margin` available for tuning |
 | model/rule version | `candidate_model_version` (empty `""` when no model loaded) |
 | suggested reading | `candidate_text` (FE25 writer hashes it with the per-installation key; raw text is not stored) |
 | outcome and latency | frontend boundary state (choosing calls `candidate_choose`; dismissing/typing on leaves the list unused), timing around `refresh`/`choose`; engine embeds no clock |
@@ -1105,6 +1154,18 @@ the key path (or data loaded at context creation/background); measure warm and c
 load separately, and report RSS delta of the loaded artifact and peak during load.**
 The emulator and SM-S938N phone numbers exist in `docs/IMPLEMENTATION-456.md`;
 the design-named SM-F971N remains unmeasured.
+
+**2026-12-26 later #339 revision (mixed input-latency target):** the key-path
+targets above apply to `process_key` + synchronous `candidate_refresh` with
+the mixed feature enabled under worst-case staged data, and the mixed split
+pass contributes zero work there. The earlier synchronous hard-user mixed run
+measured p50 0.6207–0.6837 ms (>0.5 ms p50 target), p95 0.6502 ms, max 2.0264 ms
+(`docs/IMPLEMENTATION-456.md`), which is why the mixed pass is deferred off the
+key path (`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Input-latency protection). The
+worker compute call, worker→owner post, owner-thread prepare + FE25 precommit
++ commit + atomic view rebuild and total publish delay are measured
+separately on PC and `[device]`; they are not key-refresh latency, and the
+feature may be skipped when its bounded deferred budget cannot run safely.
 
 Memory: shared lexicon state is 3.7–3.9 MB per layout for keys+frequencies, context a
 few MB packed (actual size to measure), error/ranking files small, no ≤2 deletion
@@ -1580,6 +1641,23 @@ FE25 record schema is unchanged: the record already stores per-candidate `sc`; t
 exposes derived count-only aggregates under `confidence_stats` in `report.json`/`meta.json`
 (`docs/DESIGN-SUGGESTION-RECORD.md` §EVAL-READER-REPORT) with no raw text. Calibration
 from live records remains future work.
+
+**2026-12-26 later #339 revision (threshold separate from relative confidence):**
+the relative confidence percentage above remains uncalibrated and display-only;
+it is never used as a display threshold. The optional profile score floor
+`mixed_display_min_score` (measured from acceptance/false-offer calibration in
+`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Display threshold and confidence
+measurement) hides only mixed candidates below the floor and gives them no
+suggestion record. No FE25 field or formula changes.
+
+**2026-12-26 later #339 validation fixes:** publish advances the layer/list
+generation (display epoch); frontends capture `(engine_index, list_generation)`
+and select via versioned `candidate_choose_at` so pre-publish ranks/indices fail
+stale; `candidate_select_target` resolution checks the displayed epoch. The
+FE25 deferred-publish path atomically replaces the pending shown set of the
+same suggestion round (`sid`) with unchanged typed-word/`ew` values rather than
+writing a second round. Exact shared/session API contract is in
+`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Input-latency protection.
 
 **Tests:** margin with two or more live candidates is finite and identical for
 `candidate_max=1` and `candidate_max=5` (truncation does not change the pre-list

@@ -503,6 +503,17 @@ class CandidateSurfaceTest {
         return -1
     }
 
+    /** Wait on the worker's owner notification and drain via the production
+     *  owner entry (drainMixedOnOwner), never a test-only native bypass. */
+    private fun drainMixedOnOwnerWhenReady(adapter: HunminAdapter, maxMs: Long = 1500L): Boolean {
+        val deadline = System.currentTimeMillis() + maxMs
+        while (System.currentTimeMillis() <= deadline) {
+            if (adapter.drainMixedOnOwner()) return true
+            Thread.sleep(2)
+        }
+        return adapter.drainMixedOnOwner()
+    }
+
     @Test
     fun candidateAxesOppositeLanguagesAndSelectionModeSwitchBothDirections() {
         val shipped = HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
@@ -640,4 +651,152 @@ class CandidateSurfaceTest {
             hardware.close()
         }
     }
+    @Test
+    fun mixedStemParticleSurfaceTapCommitsWithoutModeSwitch() {
+        val shipped = HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
+        assertTrue("shipped data context", shipped != 0L)
+        val adapter = HunminAdapter(
+            shipped, "dubeolsik", "us-qwerty", "word", candidateSurface = true,
+        )
+        try {
+            assertEquals(1, adapter.setAutoswitch(true))
+            assertTrue(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
+            val ic = RecordingInputConnection()
+            assertTrue(adapter.toggleLanguage(ic))
+            var notified = 0
+            val defaultNotify = adapter.mixedNotify
+            assertNotNull("production mixedNotify assigned by adapter", defaultNotify)
+            adapter.mixedNotify = {
+                notified++
+                defaultNotify!!()
+            }
+            typeWord(adapter, ic, "godms")
+            adapter.candidateRefresh()
+            val deadline = System.currentTimeMillis() + 1500L
+            while (notified == 0 && System.currentTimeMillis() <= deadline) Thread.sleep(2)
+            assertTrue("worker posted owner notification through mixedNotify", notified > 0)
+            assertTrue("deferred mixed published on owner path",
+                drainMixedOnOwnerWhenReady(adapter))
+            val idx = findCandidate(adapter, "go은")
+            assertTrue("mixed go은 offered on Android strip", idx >= 0)
+            assertEquals("mixed", adapter.candidateSourceKind(idx))
+            assertEquals("latin", adapter.candidateLanguage(idx))
+            assertEquals(0, adapter.candidateOpposite(idx))
+            assertEquals("completion", adapter.candidateKind(idx))
+            assertEquals(0, adapter.candidateGuard(idx) and CandidatePresenter.GUARD_DIST0_FIRST_ENTRY)
+            // FE25 host precommit failure aborts the publish fail-closed: the
+            // committed engine list stays absent and no rows are shown.
+            val failingHost = object : HunminAdapter.MixedPublishHost {
+                var calls = 0
+                override fun precommitMixed(staged: CandidateSnapshot): Boolean {
+                    calls++
+                    return false
+                }
+            }
+            adapter.candidateSuspend(true)
+            assertEquals(0, adapter.candidateRefresh())
+            assertEquals(0, adapter.candidateCount())
+            adapter.candidateSuspend(false)
+            adapter.mixedHost = failingHost
+            adapter.candidateRefresh()
+            val deadline2 = System.currentTimeMillis() + 1500L
+            while (!adapter.isMixedReady() && System.currentTimeMillis() <= deadline2) Thread.sleep(2)
+            assertTrue("precommit host consulted on owner thread", adapter.isMixedReady())
+            assertFalse("failed precommit aborts commit", adapter.drainMixedOnOwner())
+            assertEquals(1, failingHost.calls)
+            assertEquals(-1, findCandidate(adapter, "go은"))
+            adapter.mixedHost = null
+            adapter.candidateRefresh()
+            assertTrue("deferred mixed resumes after suspension",
+                drainMixedOnOwnerWhenReady(adapter))
+            val idx2 = findCandidate(adapter, "go은")
+            assertTrue("mixed candidate resumes after suspension", idx2 >= 0)
+            val before = ic.commits.size
+            val generation = adapter.candidateListGeneration()
+            assertTrue(adapter.chooseCandidateDeliverAt(idx2, generation, ic))
+            assertEquals(before + 1, ic.commits.size)
+            assertEquals("go은", ic.commits.last())
+            assertFalse("mixed selection leaves Latin active", adapter.isHangulLanguage())
+            assertEquals("next key still Latin", -1, adapter.takeJudgement())
+
+            // Android secure/PASSWORD/RAW/!hintForcedEnglish gates hide the
+            // mixed candidate strip and suppress lifecycle activity.
+            assertTrue(HunminInputMethodService.isSecureEditorInputType(0x81))
+            assertTrue(HunminInputMethodService.isSecureEditorInputType(0x91))
+            assertTrue(HunminInputMethodService.isSecureEditorInputType(0xe1))
+            assertTrue(HunminInputMethodService.isSecureEditorInputType(0x12))
+            assertTrue(HunminInputMethodService.isSecureEditorInfo(
+                0x01, HunminInputMethodService.FLAG_NO_PERSONALIZED_LEARNING))
+            for (hint in listOf(EditorHint.PASSWORD, EditorHint.RAW)) {
+                assertTrue(bypassComposition(hint))
+                assertFalse("forced-English hint hides mixed strip",
+                    CandidateStripModel.pageActive(
+                        candidateReady = true, textPage = true, hangulMode = false,
+                        autoswitchOn = true,
+                        hintForcedEnglish = bypassComposition(hint)))
+            }
+            assertFalse("!hintForcedEnglish false hides mixed English strip",
+                CandidateStripModel.pageActive(
+                    candidateReady = true, textPage = true, hangulMode = false,
+                    autoswitchOn = true, hintForcedEnglish = true))
+            val lc = CandidateLifecycle()
+            val gen = lc.beginPrepare()
+            assertTrue(lc.applyPrepare(gen, true))
+            lc.show(listOf(ShownCandidate(0, 0, "go은", "completion")))
+            assertTrue(lc.setSecure(true))
+            assertFalse("secure lifecycle hides mixed active", lc.active(true))
+            assertFalse("secure lifecycle blocks mixed refresh", lc.canRefresh(true))
+            assertTrue(lc.setSecure(false))
+            assertTrue(lc.canRefresh(true))
+
+            // Autoswitch OFF presents no mixed candidate/count at all.
+            val off = HunminAdapter(
+                shipped, "dubeolsik", "us-qwerty", "word", candidateSurface = true,
+            )
+            try {
+                assertEquals(0, off.setAutoswitch(false))
+                assertTrue(off.prepareContextCandidates("onscreen", "dubeolsik"))
+                val ic2 = RecordingInputConnection()
+                off.toggleLanguage(ic2)
+                typeWord(off, ic2, "godms")
+                assertEquals(0, off.candidateRefresh())
+                assertEquals(0, off.candidateCount())
+                assertEquals(-1, findCandidate(off, "go은"))
+            } finally {
+                off.close()
+            }
+        } finally {
+            adapter.close()
+            HunminNativeBridge.nativeCtxFree(shipped)
+        }
+    }
+
+    @Test
+    fun chooseAtStaleDisplayEpochFailsAndClearsPriorJudgement() {
+        val adapter = HunminAdapter(
+            ctx, "dubeolsik", "us-qwerty", "word", candidateSurface = true,
+        )
+        try {
+            assertTrue(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
+            val ic = RecordingInputConnection()
+            adapter.onKey(key('r'), 0, ic)
+            adapter.onKey(key('k'), 0, ic)
+            assertTrue(adapter.candidateRefresh() > 0)
+            val idx = findCandidate(adapter, "가나")
+            assertTrue(idx >= 0)
+            val gen = adapter.candidateListGeneration()
+            assertTrue(gen > 0L)
+            val before = ic.commits.size
+            assertNull(adapter.chooseCandidateAt(idx, gen + 12345L))
+            assertEquals("stale epoch commits nothing", before, ic.commits.size)
+            assertEquals(-1, adapter.takeJudgement())
+            val chosen = adapter.chooseCandidateAt(idx, gen)
+            assertNotNull(chosen)
+            assertEquals("가나", chosen!!.text)
+            assertTrue(adapter.chooseCandidateDeliverAt(idx, gen + 999L, ic).not())
+        } finally {
+            adapter.close()
+        }
+    }
+
 }

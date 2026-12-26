@@ -60,6 +60,116 @@ static int ring_path(char *out, size_t cap, const char *dir) {
     return (n > 0 && (size_t)n < cap) ? 0 : -1;
 }
 
+static void ring_temp_path(char *out, size_t cap, const char *dir) {
+    (void)snprintf(out, cap, "%s/%s.tmp", dir, HUNMIN_SUGGESTION_RING_FILE);
+}
+
+#if !defined(_WIN32)
+static void fsync_ring_dir(const char *dir) {
+    int fd = open(dir, O_RDONLY);
+    if (fd >= 0) {
+        (void)fsync(fd);
+        close(fd);
+    }
+}
+#endif
+
+int suggestion_ring_replace_begin(const char *dir, suggestion_ring_file *src,
+                                  suggestion_ring_file *tmp, char *tmp_path,
+                                  size_t tmp_path_cap) {
+    if (!dir || !src || !src->valid || !tmp || !tmp_path ||
+        tmp_path_cap < 16)
+        return -1;
+    tmp->handle = -1;
+    tmp->valid = 0;
+    tmp->size = 0;
+    ring_temp_path(tmp_path, tmp_path_cap, dir);
+    if (strstr(tmp_path, HUNMIN_SUGGESTION_RING_FILE) == NULL) return -1;
+#if defined(_WIN32)
+    HANDLE h = CreateFileA(tmp_path, GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    LARGE_INTEGER want;
+    want.QuadPart = SUGGESTION_RING_FILE_BYTES;
+    if (!SetFilePointerEx(h, want, NULL, FILE_BEGIN) || !SetEndOfFile(h)) {
+        CloseHandle(h);
+        DeleteFileA(tmp_path);
+        return -1;
+    }
+    tmp->handle = (intptr_t)h;
+    tmp->valid = 1;
+    tmp->size = SUGGESTION_RING_FILE_BYTES;
+#else
+    int flags = O_RDWR | O_CREAT | O_TRUNC;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    int fd = open(tmp_path, flags, 0600);
+    if (fd < 0) return -1;
+    if (ftruncate(fd, SUGGESTION_RING_FILE_BYTES) != 0) {
+        close(fd);
+        unlink(tmp_path);
+        return -1;
+    }
+    (void)fchmod(fd, 0600);
+    tmp->handle = fd;
+    tmp->valid = 1;
+    tmp->size = SUGGESTION_RING_FILE_BYTES;
+#endif
+    /* Copy the existing ring image (or zeros for any missing tail). */
+    uint8_t buf[65536];
+    uint64_t total = SUGGESTION_RING_FILE_BYTES;
+    uint64_t copied = 0;
+    while (copied < total) {
+        size_t n = (size_t)((total - copied) > sizeof buf
+                                ? sizeof buf : (total - copied));
+        memset(buf, 0, n);
+        if (copied < src->size) {
+            uint64_t avail = src->size - copied;
+            if (n > avail) n = (size_t)avail;
+            if (suggestion_ring_file_read_at(src, copied, buf, n) != 0) {
+                suggestion_ring_file_close(tmp);
+                suggestion_ring_temp_remove(tmp_path);
+                return -1;
+            }
+        }
+        size_t write_n = (size_t)((total - copied) > sizeof buf
+                                      ? sizeof buf : (total - copied));
+        if (suggestion_ring_file_write_at(tmp, copied, buf, write_n) != 0) {
+            suggestion_ring_file_close(tmp);
+            suggestion_ring_temp_remove(tmp_path);
+            return -1;
+        }
+        copied += write_n;
+    }
+    return 0;
+}
+
+int suggestion_ring_replace_commit(const char *dir, const char *tmp_path) {
+    if (!dir || !tmp_path) return -1;
+    char path[2048];
+    if (ring_path(path, sizeof path, dir) != 0) return -1;
+#if defined(_WIN32)
+    if (!MoveFileExA(tmp_path, path,
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        return -1;
+#else
+    if (rename(tmp_path, path) != 0) return -1;
+    fsync_ring_dir(dir);
+#endif
+    return 0;
+}
+
+void suggestion_ring_temp_remove(const char *tmp_path) {
+    if (!tmp_path || !*tmp_path) return;
+#if defined(_WIN32)
+    (void)DeleteFileA(tmp_path);
+#else
+    (void)unlink(tmp_path);
+#endif
+}
+
 int suggestion_ring_file_open(const char *dir, int create, suggestion_ring_file *f) {
     if (!dir || !f) return -1;
     f->handle = -1;

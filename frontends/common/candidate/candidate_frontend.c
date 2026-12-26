@@ -15,6 +15,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 
 #ifdef HUNMIN_SUGGESTION_RECORD
 #include "suggestion.h"
@@ -58,6 +61,14 @@ struct hunmin_candidate_frontend {
     int pending_language; /* choose-origin local judgement, -1 when none */
     int user_dict_loaded;
     candidate_round round;
+    uint64_t job_seq;
+    uint64_t pending_job_seq;
+    hunmin_mixed_request *pending_req;
+    uint64_t pending_suggestion_us;
+    uint64_t pending_wall_ms;
+    uint64_t view_generation;
+    int mixed_hooks_set;
+    hunmin_candidate_mixed_hooks mixed_hooks;
 #if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
     char engine_model[49];
     hunmin_buffered_preedit *attached_layer;
@@ -68,9 +79,50 @@ struct hunmin_candidate_frontend {
 };
 
 static hunmin_candidate_frontend *g_frontends;
+/* Registry lock protects worklist publication and the worker->owner bridge
+ * lookup against teardown; hooks themselves execute under this lock only for
+ * the short post_owner enqueue, so free waits for an in-flight bridge call
+ * before unlinking. */
+static volatile int g_frontends_lock;
+static void frontends_lock_acquire(void) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    while (_InterlockedCompareExchange((volatile long *)&g_frontends_lock, 1, 0) != 0) {}
+#else
+    while (__atomic_exchange_n(&g_frontends_lock, 1, __ATOMIC_ACQUIRE) != 0) {}
+#endif
+}
+static void frontends_lock_release(void) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    _InterlockedExchange((volatile long *)&g_frontends_lock, 0);
+#else
+    __atomic_store_n(&g_frontends_lock, 0, __ATOMIC_RELEASE);
+#endif
+}
 
 static int finite_double(double x) {
     return x == x && x <= 1e308 && x >= -1e308;
+}
+
+static void notify_window(hunmin_candidate_frontend *cf, int open);
+
+/* Invalidate the deferred mixed job sequence, cancel/drop the outstanding
+ * owner request + its hook/scheduler reference, and bump job_seq so any later
+ * completion callback is ignored. Owner-thread only. */
+static void frontend_mixed_invalidate(hunmin_candidate_frontend *cf) {
+    if (!cf) return;
+    uint64_t oldjob = cf->pending_job_seq;
+    hunmin_mixed_request *req = cf->pending_req;
+    cf->pending_req = NULL;
+    cf->pending_job_seq = 0;
+    cf->job_seq++;
+    if (cf->mixed_hooks_set && cf->mixed_hooks.cancel && oldjob)
+        cf->mixed_hooks.cancel(cf->mixed_hooks.user, oldjob);
+    if (req) {
+        hunmin_buffered_preedit_candidate_mixed_request_cancel(req);
+        hunmin_buffered_preedit_candidate_mixed_request_release(req);
+    }
+    if (cf->layer)
+        hunmin_buffered_preedit_candidate_mixed_discard(cf->layer);
 }
 
 #if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
@@ -354,6 +406,158 @@ static int build_suggestion_inputs(hunmin_candidate_frontend *cf, int n,
     return 1;
 }
 
+#ifdef HUNMIN_SUGGESTION_RECORD
+static int build_staged_suggestion_inputs(
+    hunmin_candidate_frontend *cf, const hunmin_mixed_stage *staged, int n,
+    hunmin_suggestion_input_v2 in2[CANDIDATE_FE24_MAX], const char *mv,
+    uint64_t sid, uint64_t wall_ms, uint64_t suggestion_us, uint64_t lat_us) {
+    hunmin_buffered_preedit *l = cf->layer;
+    if (!l || !staged || n < 1 || n > CANDIDATE_FE24_MAX) return 0;
+    int mode_lang = hunmin_buffered_preedit_language(l);
+    const char *mode = mode_lang == HUNMIN_LANGUAGE_LATIN ? "latin" : "hangul";
+    const char *lay = (cf->hangul_layout && *cf->hangul_layout)
+                          ? cf->hangul_layout
+                          : (mode_lang == HUNMIN_LANGUAGE_HANGUL
+                                 ? hunmin_buffered_preedit_layout_id(l) : NULL);
+    if (!schema_allowed(mv, 48) || !schema_allowed(lay, 31)) return 0;
+    const char *llay = cf->latin_layout;
+    if (llay && (!*llay || !schema_allowed(llay, 31))) llay = NULL;
+    if (mode_lang == HUNMIN_LANGUAGE_LATIN) {
+        if (!llay || strcmp(llay, lay) == 0) return 0;
+    }
+    const char *typed = hunmin_buffered_preedit_candidate_typed_word(l);
+    if (!typed) typed = "";
+    const char *fe = cf->frontend_id[0] ? cf->frontend_id : "fcitx5";
+    const unsigned list_guard =
+        hunmin_buffered_preedit_candidate_mixed_stage_list_guard(staged);
+    for (int r = 0; r < n; r++) {
+        const int i = hunmin_buffered_preedit_candidate_mixed_stage_shown_index(
+            staged, r);
+        if (i < 0) return 0;
+        const char *text =
+            hunmin_buffered_preedit_candidate_mixed_stage_text(staged, i);
+        const char *kind =
+            hunmin_buffered_preedit_candidate_mixed_stage_kind(staged, i);
+        const char *engine_cause =
+            hunmin_buffered_preedit_candidate_mixed_stage_cause(staged, i);
+        const char *cl =
+            hunmin_buffered_preedit_candidate_mixed_stage_language(staged, i);
+        const char *ck =
+            hunmin_buffered_preedit_candidate_mixed_stage_source_kind(staged, i);
+        const int co =
+            hunmin_buffered_preedit_candidate_mixed_stage_opposite(staged, i);
+        if (!text || !*text || !kind || !cl || !*cl || !ck || !*ck || co < 0)
+            return 0;
+        if (!schema_allowed(cl, 15) || !schema_allowed(ck, 23)) return 0;
+        if ((co != 0) != (strcmp(cl, mode) != 0)) return 0;
+        double conf = hunmin_buffered_preedit_candidate_mixed_stage_confidence(
+            staged, i);
+        uint8_t cf_pct = 0;
+        if (!finite_double(conf) || conf < 0.0 || conf > 100.0) return 0;
+        int pct = (int)floor(conf + 0.5);
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        cf_pct = (uint8_t)pct;
+        const char *ok = NULL;
+        if (strcmp(kind, "completion") == 0) ok = "completion";
+        else if (strcmp(kind, "correction") == 0) ok = "typo";
+        else return 0;
+        const char *cause = map_cause(engine_cause, 0);
+        if (strcmp(ok, "completion") == 0 && strcmp(cause, "none") != 0)
+            return 0;
+        if (strcmp(ok, "typo") == 0 && strcmp(cause, "none") == 0) return 0;
+        hunmin_suggestion_input_v2 *x2 = &in2[r];
+        memset(x2, 0, sizeof *x2);
+        hunmin_suggestion_input *x = &x2->v1;
+        x->sid = sid;
+        x->wt = wall_ms;
+        x->t = suggestion_us / 1000ull;
+        x->lat = lat_us;
+        x->mv = mv;
+        x->sf = "physical";
+        x->fe = fe;
+        x->lay = lay;
+        x->llay = llay;
+        x->mode = mode;
+        x->ok = ok;
+        x->cause = cause;
+        if (strcmp(ok, "completion") == 0) {
+            x->eu = "none";
+            x->ei = 255;
+            x->ep = "none";
+            x->ew = 0;
+            x->ed = 0;
+        } else {
+            int ew = hunmin_buffered_preedit_candidate_typed_key_count(l);
+            if (ew <= 0 || ew > 255) return 0;
+            if (strcmp(cause, "unknown") == 0) {
+                x->eu = "none";
+                x->ei = 255;
+                x->ep = "none";
+                x->ew = 0;
+                x->ed = 255;
+            } else {
+                int fe_pos =
+                    hunmin_buffered_preedit_candidate_mixed_stage_first_error(
+                        staged, i);
+                if (fe_pos < 0 || fe_pos > ew || fe_pos > 254) return 0;
+                const int end_ok = strcmp(cause, "omission") == 0 ||
+                                   strcmp(cause, "doubling") == 0;
+                if (fe_pos == ew && (!end_ok || ew > 254)) return 0;
+                x->eu = "key";
+                x->ei = (uint16_t)fe_pos;
+                x->ew = (uint16_t)ew;
+                if (fe_pos == 0) x->ep = "start";
+                else if (ew > 0 && fe_pos >= ew - 1) x->ep = "late";
+                else x->ep = "middle";
+                x->ed = 1;
+            }
+        }
+        x->gm = (uint16_t)suggestion_map_guard_bits(
+            hunmin_buffered_preedit_candidate_mixed_stage_guard(staged, i),
+            list_guard);
+        double fq = hunmin_buffered_preedit_candidate_mixed_stage_feature(
+            staged, i, "frequency");
+        double cx = hunmin_buffered_preedit_candidate_mixed_stage_feature(
+            staged, i, "context");
+        double ec = hunmin_buffered_preedit_candidate_mixed_stage_feature(
+            staged, i, "edit_cost");
+        double sc =
+            hunmin_buffered_preedit_candidate_mixed_stage_score(staged, i);
+        if (!finite_double(fq) || !finite_double(cx) || !finite_double(ec) ||
+            !finite_double(sc))
+            return 0;
+        const bool korean_source = strcmp(ck, "lexicon") == 0 ||
+                                   strcmp(ck, "ending") == 0;
+        x->fm = 0x0001u | 0x0008u;
+        x->fq = round_i32_sat(fq * 1e6);
+        x->ec = round_u32_sat(ec * 1000.0);
+        if (korean_source) {
+            x->fm |= 0x0004u;
+            x->cx = round_i32_sat(cx * 1e6);
+        } else {
+            x->cx = 0;
+        }
+        x->sc = round_i32_sat(sc * 1e6);
+        x->mr = 0xFFFFFFFFu;
+        x->kf = 0;
+        x->kr = 0xFFFFFFFFu;
+        x->rk = (uint8_t)r;
+        x->on = (uint8_t)n;
+        x->shown = 1;
+        x->suggested_word = text;
+        x->typed_word = typed;
+        x2->cl = cl;
+        x2->co = (uint8_t)co;
+        x2->ck = ck;
+        x2->cf = cf_pct;
+        x2->cv = HUNMIN_CANDIDATE_CONFIDENCE_FORMULA;
+        x2->mc = "none";
+    }
+    return 1;
+}
+#endif
+
 static void round_clear(hunmin_candidate_frontend *cf) {
     cf->round.open = 0;
     cf->round.nseq = 0;
@@ -516,6 +720,230 @@ static char *precompose_dup(const char *raw) {
     return buf;
 }
 
+static int build_staged_view(hunmin_candidate_frontend *cf,
+                             const hunmin_mixed_stage *staged,
+                             hunmin_candidate_view *out) {
+    hunmin_candidate_view_init(out);
+    int shown =
+        hunmin_buffered_preedit_candidate_mixed_stage_shown_count(staged);
+    if (shown > CANDIDATE_FE24_MAX) shown = CANDIDATE_FE24_MAX;
+    if (shown <= 0) return 0;
+    for (int r = 0; r < shown; r++) {
+        int ei = hunmin_buffered_preedit_candidate_mixed_stage_shown_index(
+            staged, r);
+        if (ei < 0) { hunmin_candidate_view_clear(out); return 0; }
+        const char *raw =
+            hunmin_buffered_preedit_candidate_mixed_stage_text(staged, ei);
+        char *row_text = precompose_dup(raw);
+        char detail[16] = "";
+        double conf =
+            hunmin_buffered_preedit_candidate_mixed_stage_confidence(staged, ei);
+        if (finite_double(conf)) {
+            int pct = (int)floor(conf + 0.5);
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+            snprintf(detail, sizeof detail, "%d%%", pct);
+        }
+        int ok = row_text && hunmin_candidate_view_add(out, row_text, detail, ei, 0);
+        free(row_text);
+        if (!ok) { hunmin_candidate_view_clear(out); return 0; }
+    }
+    out->owner = HUNMIN_CANDIDATE_OWNER_FE24;
+    out->cursor = 0;
+    (void)cf;
+    return 1;
+}
+
+int hunmin_candidate_frontend_set_mixed_hooks(hunmin_candidate_frontend *cf,
+                                              const hunmin_candidate_mixed_hooks *hooks) {
+    if (!cf) return 0;
+    frontend_mixed_invalidate(cf);
+    if (hooks) {
+        cf->mixed_hooks = *hooks;
+        cf->mixed_hooks_set = 1;
+    } else {
+        memset(&cf->mixed_hooks, 0, sizeof cf->mixed_hooks);
+        cf->mixed_hooks_set = 0;
+    }
+    return 1;
+}
+
+static int mixed_frontend_live(const hunmin_candidate_frontend *cf) {
+    for (const hunmin_candidate_frontend *p = g_frontends; p; p = p->next)
+        if (p == cf) return 1;
+    return 0;
+}
+
+void hunmin_candidate_frontend_mixed_complete(hunmin_candidate_frontend *cf,
+                                              uint64_t job_seq,
+                                              hunmin_mixed_request *req) {
+    /* Drop post-teardown completions without dereferencing a freed cf. */
+    if (!cf || !mixed_frontend_live(cf) || !cf->layer || !req) return;
+    if (!cf->pending_req || cf->pending_req != req ||
+        cf->pending_job_seq != job_seq || job_seq == 0)
+        return;
+    hunmin_buffered_preedit *layer = cf->layer;
+    if (!cf->enabled || cf->suspended) {
+        frontend_mixed_invalidate(cf);
+        return;
+    }
+    hunmin_mixed_stage *staged = NULL;
+    if (!hunmin_buffered_preedit_candidate_mixed_prepare_publish(
+            layer, req, &staged) || !staged) {
+        cf->pending_req = NULL;
+        cf->pending_job_seq = 0;
+        cf->job_seq++;
+        hunmin_buffered_preedit_candidate_mixed_request_release(req);
+        hunmin_buffered_preedit_candidate_mixed_discard(layer);
+        return;
+    }
+    int shown =
+        hunmin_buffered_preedit_candidate_mixed_stage_shown_count(staged);
+    hunmin_candidate_view new_view;
+    hunmin_candidate_view_init(&new_view);
+    if (shown <= 0 || shown > CANDIDATE_FE24_MAX ||
+        !build_staged_view(cf, staged, &new_view)) {
+        hunmin_candidate_view_clear(&new_view);
+        hunmin_buffered_preedit_candidate_mixed_stage_discard(staged);
+        cf->pending_req = NULL;
+        cf->pending_job_seq = 0;
+        cf->job_seq++;
+        hunmin_buffered_preedit_candidate_mixed_request_release(req);
+        hunmin_buffered_preedit_candidate_mixed_discard(layer);
+        return;
+    }
+    uint64_t suggestion_us = cf->round.open ? cf->round.suggestion_us
+                                             : cf->pending_suggestion_us;
+    uint64_t wall_ms = cf->round.open ? cf->round.wall_ms
+                                      : cf->pending_wall_ms;
+    int abort_publish = 0;
+#ifdef HUNMIN_SUGGESTION_RECORD
+    int fe25_on = hunmin_suggestion_frontend_enabled() &&
+                  !hunmin_suggestion_frontend_is_secure();
+    hunmin_suggestion_session *sess =
+        fe25_on ? hunmin_suggestion_frontend_session() : NULL;
+    if (sess) {
+        uint64_t precommit_us = now_us();
+        uint64_t lat = precommit_us >= suggestion_us
+                           ? precommit_us - suggestion_us : 0;
+        char base_mv[49];
+        if (!hunmin_suggestion_base_model_version(
+                hunmin_buffered_preedit_candidate_model_version(layer),
+                base_mv)) {
+            abort_publish = 1;
+        } else {
+            int new_round = !cf->round.open;
+            uint64_t sid = new_round ? next_sid() : cf->round.sid;
+            hunmin_suggestion_input_v2 in[CANDIDATE_FE24_MAX];
+            if (!build_staged_suggestion_inputs(cf, staged, shown, in, base_mv,
+                                                sid, wall_ms, suggestion_us,
+                                                lat)) {
+                abort_publish = 1;
+            } else if (!new_round) {
+                if (cf->round.suggestion_us != suggestion_us ||
+                    cf->round.wall_ms != wall_ms) {
+                    abort_publish = 1;
+                } else {
+                    hunmin_suggestion_round_handle h;
+                    memset(&h, 0, sizeof h);
+                    h.sid = cf->round.sid;
+                    h.suggestion_us = cf->round.suggestion_us;
+                    h.wall_ms = cf->round.wall_ms;
+                    h.nseq = cf->round.nseq;
+                    for (int i = 0; i < h.nseq && i < 8; i++)
+                        h.seq[i] = cf->round.seq[i];
+                    if (hunmin_suggestion_replace_shown_round_at_v2(
+                            sess, &h, in, shown, precommit_us) != 0) {
+                        abort_publish = 1;
+                    } else {
+                        cf->round.nseq = h.nseq;
+                        for (int i = 0; i < h.nseq && i < 8; i++)
+                            cf->round.seq[i] = h.seq[i];
+                    }
+                }
+            } else {
+                hunmin_suggestion_round_handle h;
+                memset(&h, 0, sizeof h);
+                uint64_t wall_attempt = wall_ms;
+                int rc = hunmin_suggestion_write_round_at_v2(
+                    sess, in, shown, suggestion_us, wall_attempt, &h);
+                if (rc != 0 || h.nseq < 1) {
+                    round_clear(cf);
+                    abort_publish = 1;
+                } else {
+                    cf->round.open = 1;
+                    cf->round.sid = h.sid;
+                    cf->round.suggestion_us = h.suggestion_us;
+                    cf->round.wall_ms = h.wall_ms;
+                    cf->round.nseq = h.nseq;
+                    for (int i = 0; i < h.nseq && i < 8; i++)
+                        cf->round.seq[i] = h.seq[i];
+                }
+            }
+        }
+    }
+#else
+    (void)wall_ms;
+#endif
+    if (abort_publish) {
+        hunmin_candidate_view_clear(&new_view);
+        hunmin_buffered_preedit_candidate_mixed_stage_discard(staged);
+        cf->pending_req = NULL;
+        cf->pending_job_seq = 0;
+        cf->job_seq++;
+        hunmin_buffered_preedit_candidate_mixed_request_release(req);
+        hunmin_buffered_preedit_candidate_mixed_discard(layer);
+        return;
+    }
+    uint64_t epoch =
+        hunmin_buffered_preedit_candidate_mixed_commit_publish(layer, staged);
+    if (epoch == 0) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+        /* Precommit already wrote the round; fail-closed commit means the user
+         * never saw it, so settle those rows UNKNOWN and close the round. */
+        if (cf->round.open) {
+            hunmin_suggestion_session *sess =
+                hunmin_suggestion_frontend_enabled() &&
+                        !hunmin_suggestion_frontend_is_secure()
+                    ? hunmin_suggestion_frontend_session() : NULL;
+            if (sess) {
+                uint64_t now = now_us();
+                uint64_t dt = now >= cf->round.suggestion_us
+                                  ? (now - cf->round.suggestion_us) / 1000ull : 0;
+                for (int i = 0; i < cf->round.nseq && i < 8; i++)
+                    if (cf->round.seq[i])
+                        (void)hunmin_suggestion_settle_v2(
+                            sess, cf->round.seq[i],
+                            HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt,
+                            UINT64_MAX, NULL, NULL);
+            }
+            round_clear(cf);
+        }
+#endif
+        hunmin_candidate_view_clear(&new_view);
+        cf->pending_req = NULL;
+        cf->pending_job_seq = 0;
+        cf->job_seq++;
+        hunmin_buffered_preedit_candidate_mixed_request_release(req);
+        hunmin_buffered_preedit_candidate_mixed_discard(layer);
+        return;
+    }
+    hunmin_candidate_view_clear(&cf->view);
+    cf->view = new_view;
+    cf->view_generation = epoch;
+    cf->pending_req = NULL;
+    cf->pending_job_seq = 0;
+    cf->job_seq++;
+    hunmin_buffered_preedit_candidate_mixed_request_release(req);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    if (cf->round.open) sync_suggestion_engine(cf);
+#endif
+    if (cf->mixed_hooks_set && cf->mixed_hooks.ui_refresh)
+        cf->mixed_hooks.ui_refresh(cf->mixed_hooks.user, epoch);
+    else
+        notify_window(cf, 1);
+}
+
 static void view_clear_notify(hunmin_candidate_frontend *cf) {
     int had = cf->view.count > 0 || cf->view.owner != HUNMIN_CANDIDATE_OWNER_NONE;
     hunmin_candidate_view_clear(&cf->view);
@@ -615,16 +1043,20 @@ hunmin_candidate_frontend *hunmin_candidate_frontend_new(const char *frontend_id
     snprintf(cf->select_keys, sizeof cf->select_keys, "%s",
              HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
     cf->pending_language = -1;
+    frontends_lock_acquire();
     cf->next = g_frontends;
     g_frontends = cf;
+    frontends_lock_release();
     return cf;
 }
 
 void hunmin_candidate_frontend_free(hunmin_candidate_frontend *cf) {
     if (!cf) return;
+    frontend_mixed_invalidate(cf);
 #if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
     detach_attached_layer(cf, hunmin_suggestion_frontend_ingest_handle());
 #endif
+    frontends_lock_acquire();
     hunmin_candidate_frontend **pp = &g_frontends;
     while (*pp) {
         if (*pp == cf) {
@@ -633,6 +1065,7 @@ void hunmin_candidate_frontend_free(hunmin_candidate_frontend *cf) {
         }
         pp = &(*pp)->next;
     }
+    frontends_lock_release();
     hunmin_candidate_view_clear(&cf->view);
     record_settle_all(cf, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
     free(cf->hangul_layout);
@@ -643,6 +1076,7 @@ void hunmin_candidate_frontend_free(hunmin_candidate_frontend *cf) {
 void hunmin_candidate_frontend_bind_layer(hunmin_candidate_frontend *cf,
                                           hunmin_buffered_preedit *layer) {
     if (!cf) return;
+    frontend_mixed_invalidate(cf);
 #if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
     if (cf->attached_layer && cf->layer != layer) {
         hunmin_suggestion_ingest_state *h =
@@ -671,6 +1105,7 @@ hunmin_buffered_preedit *hunmin_candidate_frontend_layer(const hunmin_candidate_
 void hunmin_candidate_frontend_set_latin_layout(hunmin_candidate_frontend *cf,
                                                 const char *latin_layout) {
     if (!cf) return;
+    frontend_mixed_invalidate(cf);
     free(cf->latin_layout);
     cf->latin_layout = NULL;
     if (latin_layout && *latin_layout) {
@@ -687,6 +1122,7 @@ void hunmin_candidate_frontend_set_latin_layout(hunmin_candidate_frontend *cf,
 void hunmin_candidate_frontend_set_hangul_layout(hunmin_candidate_frontend *cf,
                                                  const char *hangul_layout) {
     if (!cf) return;
+    frontend_mixed_invalidate(cf);
     free(cf->hangul_layout);
     cf->hangul_layout = NULL;
     if (hangul_layout && *hangul_layout) {
@@ -721,6 +1157,7 @@ void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enab
     cf->options.suggestion_record = suggestion_record ? 1 : 0;
     int options_changed = old_max != max || old_margin != min_margin_milli;
     if (!cf->enabled || (old_enabled && options_changed)) {
+        frontend_mixed_invalidate(cf);
         if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_FE24) {
             const char *observed = cf->layer
                 ? hunmin_buffered_preedit_candidate_typed_word(cf->layer) : NULL;
@@ -796,6 +1233,7 @@ int hunmin_candidate_frontend_configure_options(hunmin_candidate_frontend *cf,
                         old_suppress != cf->options.guard_suppress_valid ||
                         old_radius != cf->options.edit_radius;
     if (!cf->enabled || (old_enabled && changed)) {
+        frontend_mixed_invalidate(cf);
         if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_FE24) {
             const char *observed = cf->layer
                 ? hunmin_buffered_preedit_candidate_typed_word(cf->layer) : NULL;
@@ -988,31 +1426,102 @@ int hunmin_candidate_frontend_prepare(hunmin_candidate_frontend *cf) {
     return ok;
 }
 
+static int mixed_dispatch_post_owner(hunmin_candidate_frontend *cf,
+                                     uint64_t job_seq,
+                                     hunmin_mixed_request *req) {
+    if (!cf || !req || !cf->mixed_hooks_set || !cf->mixed_hooks.post_owner)
+        return 0;
+    return cf->mixed_hooks.post_owner(cf->mixed_hooks.user, job_seq, req);
+}
+
+int hunmin_candidate_frontend_mixed_post_owner(hunmin_candidate_frontend *cf,
+                                               uint64_t job_seq,
+                                               hunmin_mixed_request *req) {
+    if (!cf || !req) return 0;
+    frontends_lock_acquire();
+    int ret = 0;
+    if (mixed_frontend_live(cf) && cf->mixed_hooks_set &&
+        cf->mixed_hooks.post_owner)
+        ret = cf->mixed_hooks.post_owner(cf->mixed_hooks.user, job_seq, req);
+    frontends_lock_release();
+    return ret;
+}
+
+static void mixed_schedule_after_refresh(hunmin_candidate_frontend *cf,
+                                           uint64_t suggestion_us,
+                                           uint64_t wall_ms) {
+    if (!cf || !cf->layer) return;
+    if (!cf->mixed_hooks_set || !cf->mixed_hooks.submit ||
+        !cf->mixed_hooks.post_owner) {
+        hunmin_buffered_preedit_candidate_mixed_discard(cf->layer);
+        return;
+    }
+    hunmin_mixed_request *req = NULL;
+    if (!hunmin_buffered_preedit_candidate_mixed_request_new(cf->layer, &req) ||
+        !req) {
+        hunmin_buffered_preedit_candidate_mixed_discard(cf->layer);
+        return;
+    }
+    cf->job_seq++;
+    uint64_t job = cf->job_seq;
+    cf->pending_job_seq = job;
+    cf->pending_req = req;
+    cf->pending_suggestion_us = suggestion_us;
+    cf->pending_wall_ms = wall_ms;
+    /* Scheduler/worker reference: transferred to submit (async/inline result)
+     * or to post_owner/owner callback; released on fail-closed. */
+    hunmin_buffered_preedit_candidate_mixed_request_retain(req);
+    int submitted = cf->mixed_hooks.submit(cf->mixed_hooks.user, job, req);
+    if (submitted == 0) {
+        hunmin_buffered_preedit_candidate_mixed_request_release(req);
+        if (cf->pending_job_seq == job && cf->pending_req == req)
+            frontend_mixed_invalidate(cf);
+        return;
+    }
+    if (submitted == 2) {
+        /* Inline compute completed in submit: shared glue dispatches post_owner
+         * on the owner thread; ownership of the scheduler ref transfers when it
+         * returns 1, otherwise release and drop the request fail-closed. */
+        int posted = mixed_dispatch_post_owner(cf, job, req);
+        if (!posted) {
+            hunmin_buffered_preedit_candidate_mixed_request_release(req);
+            if (cf->pending_job_seq == job && cf->pending_req == req)
+                frontend_mixed_invalidate(cf);
+        }
+    }
+}
+
 int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf) {
     if (!cf || !cf->layer || !cf->enabled) return 0;
     if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_HANJA) return 0;
     if (cf->suspended) return 0;
+    frontend_mixed_invalidate(cf);
 #ifdef HUNMIN_SUGGESTION_RECORD
     uint64_t t0 = now_us();
+    uint64_t wall_ms = hunmin_session_wall_ms();
 #endif
     (void)hunmin_buffered_preedit_candidate_refresh(cf->layer);
 #ifdef HUNMIN_SUGGESTION_RECORD
     uint64_t t1 = now_us();
     uint64_t lat_us = t1 >= t0 ? (t1 - t0) : 0;
 #else
+    uint64_t t0 = 0, wall_ms = 0;
     uint64_t lat_us = 0;
 #endif
     int shown = hunmin_buffered_preedit_candidate_shown_count(cf->layer);
     if (shown > CANDIDATE_FE24_MAX) shown = CANDIDATE_FE24_MAX;
     if (shown <= 0) {
+        cf->view_generation = 0;
         if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_FE24) view_clear_notify(cf);
-        return 0;
+        mixed_schedule_after_refresh(cf, t0, wall_ms);
+        return cf->view.count > 0 ? cf->view.count : 0;
     }
     hunmin_candidate_view_begin(&cf->view, HUNMIN_CANDIDATE_OWNER_FE24);
     for (int r = 0; r < shown; r++) {
         const int ei = hunmin_buffered_preedit_candidate_shown_index(cf->layer, r);
         if (ei < 0) {
             hunmin_candidate_view_clear(&cf->view);
+            cf->view_generation = 0;
             return 0;
         }
         const char *raw = hunmin_buffered_preedit_candidate_text(cf->layer, ei);
@@ -1029,13 +1538,17 @@ int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf) {
         free(row_text);
         if (!ok) {
             hunmin_candidate_view_clear(&cf->view);
+            cf->view_generation = 0;
             return 0;
         }
     }
     cf->view.cursor = 0;
+    cf->view_generation =
+        hunmin_buffered_preedit_candidate_list_generation(cf->layer);
     record_suggestion(cf, shown, lat_us);
     notify_window(cf, 1);
-    return shown;
+    mixed_schedule_after_refresh(cf, t0, wall_ms);
+    return cf->view.count > 0 ? cf->view.count : shown;
 }
 
 const hunmin_candidate_view *hunmin_candidate_frontend_view(const hunmin_candidate_frontend *cf) {
@@ -1113,6 +1626,7 @@ static void discard_pending_language(hunmin_candidate_frontend *cf) {
 
 static void clear_local_state(hunmin_candidate_frontend *cf) {
     if (!cf) return;
+    frontend_mixed_invalidate(cf);
     round_clear(cf);
     discard_pending_language(cf);
     view_clear_notify(cf);
@@ -1124,6 +1638,7 @@ void hunmin_candidate_frontend_clear_local(hunmin_candidate_frontend *cf) {
 
 void hunmin_candidate_frontend_suspend(hunmin_candidate_frontend *cf, int suspended) {
     if (!cf) return;
+    frontend_mixed_invalidate(cf);
     cf->suspended = suspended ? 1 : 0;
     if (cf->suspended) discard_pending_language(cf);
     if (cf->layer) hunmin_buffered_preedit_candidate_suspend(cf->layer, cf->suspended);
@@ -1151,6 +1666,7 @@ void hunmin_candidate_frontend_reset_local(hunmin_candidate_frontend *cf) {
 
 void hunmin_candidate_frontend_layer_rebuild(hunmin_candidate_frontend *cf) {
     if (!cf || !cf->layer) return;
+    frontend_mixed_invalidate(cf);
     if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_HANJA) {
         hunmin_candidate_frontend_suspend(cf, 0);
         view_clear_notify(cf);
@@ -1168,6 +1684,7 @@ void hunmin_candidate_frontend_after_feed(hunmin_candidate_frontend *cf,
                                           const char *observed_final_word,
                                           int word_ended, int mode_changed) {
     if (!cf) return;
+    frontend_mixed_invalidate(cf);
     discard_pending_language(cf);
     if (!cf->enabled) {
         if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_FE24) view_clear_notify(cf);
@@ -1190,6 +1707,7 @@ void hunmin_candidate_frontend_after_feed(hunmin_candidate_frontend *cf,
 void hunmin_candidate_frontend_dismiss(hunmin_candidate_frontend *cf,
                                        const char *observed_word) {
     if (!cf) return;
+    frontend_mixed_invalidate(cf);
     discard_pending_language(cf);
     if (cf->round.open) record_round_boundary(cf, observed_word);
     view_clear_notify(cf);
@@ -1203,6 +1721,7 @@ void hunmin_candidate_frontend_boundary(hunmin_candidate_frontend *cf,
 
 void hunmin_candidate_frontend_language_switched(hunmin_candidate_frontend *cf) {
     if (!cf) return;
+    frontend_mixed_invalidate(cf);
     discard_pending_language(cf);
     record_settle_all(cf, HUNMIN_SUGGESTION_OUTCOME_MODE_SWITCHED);
     view_clear_notify(cf);
@@ -1212,6 +1731,7 @@ void hunmin_candidate_frontend_language_switched(hunmin_candidate_frontend *cf) 
 void hunmin_candidate_frontend_focus_clear(hunmin_candidate_frontend *cf,
                                            const char *observed_word_or_null) {
     if (!cf) return;
+    frontend_mixed_invalidate(cf);
     discard_pending_language(cf);
     if (cf->round.open) record_round_boundary(cf, observed_word_or_null);
     view_clear_notify(cf);
@@ -1225,10 +1745,12 @@ static int select_fe24_engine(hunmin_candidate_frontend *cf, int engine_idx,
                               int shown_rank) {
     hunmin_buffered_preedit *l = cf->layer;
     if (!l || engine_idx < 0) return 0;
+    frontend_mixed_invalidate(cf);
     cf->pending_language = -1;
     hunmin_key_result out;
     memset(&out, 0, sizeof out);
-    int ok = hunmin_buffered_preedit_candidate_choose(l, engine_idx, &out);
+    int ok = hunmin_buffered_preedit_candidate_choose_at(
+        l, engine_idx, cf->view_generation, &out);
     if (!ok) {
         /* Failed/stale choose: the engine cleared any prior pending judgement
          * at entry; keep the pending round for normal boundary settlement. */
@@ -1318,6 +1840,8 @@ int hunmin_candidate_frontend_handle_select_key_event(hunmin_candidate_frontend 
     if (!cf || !ev || !cf->layer ||
         cf->view.owner != HUNMIN_CANDIDATE_OWNER_FE24 || cf->view.count <= 0)
         return 0;
+    uint64_t cur = hunmin_buffered_preedit_candidate_list_generation(cf->layer);
+    if (cf->view_generation == 0 || cur != cf->view_generation) return 0;
     int shown_rank = -1;
     int engine_idx = hunmin_buffered_preedit_candidate_select_target(cf->layer, ev,
                                                                      &shown_rank);
@@ -1496,6 +2020,7 @@ int hunmin_candidate_process_set_opt_in(int stored_opt_in) {
     if (was && !new_eff) {
         hunmin_suggestion_session *sess = hunmin_suggestion_frontend_session();
         for (hunmin_candidate_frontend *cf = g_frontends; cf; cf = cf->next) {
+            frontend_mixed_invalidate(cf);
             if (cf->round.open && cf->layer && sess) {
                 const char *observed =
                     hunmin_buffered_preedit_candidate_typed_word(cf->layer);

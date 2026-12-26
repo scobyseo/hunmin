@@ -450,6 +450,94 @@ engine code.
   layer's existing symbol-delimiter behaviour is unchanged; with autoswitch OFF
   the Latin layer has no candidate word buffer/UI.
 
+**2026-12-26 amendment (issue #339) — mixed Latin stem + Korean particle candidates:**
+
+The maintainer's direction (2026-12-26, verbatim):
+
+> "왜 영어에는 구현하지 않은 거지? 그거 필요하다고 분명히 이야기했는데 말이야. 이것도 추가 구현이 되어야겠다."
+
+The earlier maintainer words (2026-11-27, verbatim, recorded in
+`wiki/raw/sessions/2026-11-27-t2-direction-and-the-three-proposals.md`):
+
+> "단순히 단어 단위로만 하는 게 아니라 영단어+한글조사 조합도 허용해야 해."
+
+The maintainer ruled on the six issue #339 decisions (2026-12-26, verbatim):
+
+> "권고대로 진행."
+
+Option A of all six is therefore authoritative: additive `ck=mixed` under
+record v2; `cl=latin`, `co=0`, `mc=none` with `ck=mixed` as the mixed-script
+marker and the existing `cl`/`co`/`mc` matrix; Latin composing layer only
+under autoswitch ON; symbol-prefixed command stems allowed via the `command`
+source initially; candidate-only boundary handling with no ReqMode8
+formula/boundary-delivery change; and the provisional measurement-gated initial
+data values recorded in `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Settled decisions
+and verification.
+
+The later maintainer direction on the #339 design revision (2026-12-26,
+verbatim):
+
+> "아예 없으면 좋겠지만, 있는 건 어쩔 수 없고, 그렇다면, 후보 순위를 잘 매기고, 가장 가능성이 높은 것을 잘 추천해야겠네."
+
+> "명령행이나 프로그래밍 언어에서 나온 단어들은 조합을 할 수 없는 단어들이니까, 조합하면 안된다는 표시를 붙이는 방식으로 진행하는 게 어때?"
+
+> "삭제할 이유가 있으면 삭제해도 돼."
+
+> "최악 성능 조건으로 도저히 시간을 못 맞출 것 같으면 기능이 항상 동작하지 않아도 되거든. 예를 들어서 키 세 개 입력 이후에 반응을 해도 상관없어. 가장 큰 문제는 이 기능이 동작하기 때문에 입력이 지연되는 거야. 그런 문제가 없다면 반응이 늦게 나오는 건 큰 문제가 아니야."
+
+This later direction adds no new requirement id. The mechanism is recorded in
+`docs/DESIGN-MIXED-STEM-PARTICLE.md`: command/code source tokens remain in
+recognition data with an atomic/non-combinable marker (not deleted unless a
+recorded reason/provenance policy exists; English dictionary and user words
+remain combinable; `dms` remains command vocabulary but `sample`+`dms` is not a
+compound); genuine particle/ending ↔ English collisions are ranked among the
+valid interpretations in the shared candidate model using its existing
+features/context, most likely first, with no auto-apply and configurable
+selection keys/limits preserved (below the measured display threshold the
+mixed candidate is not shown); and the mixed pass never delays key input — it
+runs off the key path, may respond after a minimum key count (initial 3), and
+may be skipped when its bounded work cannot run safely. The candidate-only,
+mode-unchanged, Latin-layer/autoswitch-ON scope and the other bullets below are
+unchanged.
+
+Under autoswitch ON, in the Latin composing layer, when the raw key run can be
+split into a recognized Latin stem followed by keys that read as a Korean
+particle on the active Hangul layout, the shared candidate model offers the
+mixed-script candidate (for example `samplejgs` -> `sample은`, where `jgs`
+reads `은` on `sin3-p2-basic`/`sin3-p2`, and `sampledms` -> `sample은`, where
+`dms` reads `은` on `dubeolsik`). The split, stem recognition and particle form
+are derived from the shared recognition data and the active layout data;
+particle/word forms and key mappings are data, never hardcoded lists. Particle
+matching uses the shared recognition ending/particle table by the data-declared
+attachment-class predicate and exact replayed particle form (data contract in
+`docs/SPEC-SCHEMA.md` §Shared recognition data).
+
+- **Candidate-only, never auto-applied.** The mixed-script candidate is offered
+  through the candidate layer and is never applied silently: boundary judgement
+  does not convert the typed run to a mixed string and the ReqMode8 formula is
+  unchanged. A mixed reading is not an `english_valid` or `hangul_valid`
+  reading.
+- **Choosing it commits the mixed string without changing input mode.**
+  Selecting the mixed candidate replaces the eligible composing span with the
+  mixed text and leaves the input language/mode unchanged (the next key uses
+  the same mode); it is not an opposite-language selection that changes mode.
+  Declining keeps the typed text.
+- **Every frontend presents it through the shared candidate model.** TSF,
+  fcitx5, IBus and Android present the mixed candidate through their existing
+  shared candidate surfaces under `FE11`; generation, segmentation, ranking,
+  guards and selection capture live in the engine/shared model, never in a
+  frontend (`ReqMode3`, `FE2`). Existing secure-field suppression, Hanja
+  suspension, FE23 settlement, the FE24 replacement-span rule, the autoswitch
+  OFF behaviour (`ReqMode5`/`ReqMode14` unchanged, no mixed candidate), the
+  recorded #308 display/selection trial defaults and the Android
+  physical-keyboard out-of-scope boundary apply unchanged. Missing or broken
+  recognition/mixed rules data fails closed for mixed candidates without
+  disabling the existing candidate behaviour or the autoswitch judgement.
+- **Recorded representation.** The shared suggestion-record fields for a mixed
+  candidate are defined in the FE25 2026-12-26 amendment below; the recognition
+  and candidate data contract is in `docs/SPEC-SCHEMA.md` §Shared recognition
+  data.
+
 ### FE25. Every frontend records each candidate suggestion and its outcome in one shared suggestion record schema (REQUESTED)
 
 The maintainer's ruling (2026-12-19, verbatim):
@@ -579,6 +667,55 @@ common-only keys select current, and mixed legacy/current keys are rejected; the
 existing `rm_omitted` selfcheck stays compatible and shape tests cover these
 cases. The shared schema fixture and selfcheck cover both sets, mixing, and
 legacy `candidate_digit_select` validation (`docs/DESIGN-SUGGESTION-RECORD.md`).
+
+**2026-12-26 amendment (issue #339) — mixed stem+particle candidates in the shared record (maintainer-ruled: additive record v2):**
+
+The mixed Latin stem + Korean particle candidate of the FE24 2026-12-26
+amendment is recorded in the existing record v2 with one added closed
+source-kind value. The maintainer approved this additive-v2 representation and
+the `cl` convention on 2026-12-26 (option A, ruling recorded in FE24): no field,
+order or ring change; `cl=latin`, `co=0`, `ck=mixed` as the mixed-script marker,
+and old v2 validators/readers reject unknown `ck=mixed` fail closed.
+
+- `ck` gains `mixed` (a recognized Latin stem plus Korean particle candidate);
+  the other source values are unchanged. No field is added, removed or
+  reordered, and the record version/layout stays v2.
+- **`cl` and `ck` semantics.** `cl` is the candidate language for the existing
+  mode-switch/opposite rule (`co == (cl != mode ? 1 : 0)`): for single-script
+  candidates it is the candidate script (`hangul`/`latin`); for a mixed-script
+  candidate it is the active composing-layer language (`latin` in the Latin
+  layer). `ck` is the composition/source kind; `ck=mixed` is the mixed-script
+  marker, and it does not introduce a third `cl` language value or change the
+  `co`/`mc` mode-switch rule.
+- **Required mixed-record correlations.** A record with `ck=mixed` must have
+  `mode=latin`, `cl=latin`, `co=0`, `ok=completion` with `cause=none, eu=none,
+  ei=255, ep=none, ew=0, ed=0`, and the normal confidence/display, layout and
+  hashing fields. A mixed selection never switches mode: `oc=kept`, `pending`,
+  `not-chosen`, `not-shown`, `dismissed`, `retyped` and `backspace-undone`
+  require `mc=none`; `oc=unknown` allows `mc=none` or `mc=unknown` (never
+  `mc=hangul`/`latin`); `oc=mode-switched` keeps the existing
+  `mc=hangul`/`latin`/`unknown` matrix only for an unrelated mode change before
+  settlement, never caused by mixed selection. Any record contradicting these
+  correlations (for example `ck=mixed` with `mode=hangul`, `cl=hangul`, `co=1`,
+  `ok=typo`, non-canonical completion metadata, `mc=hangul`/`latin` on any
+  outcome other than the unrelated `oc=mode-switched` matrix case, or
+  `mc=unknown` on an outcome other than `oc=unknown` or `oc=mode-switched`) is
+  invalid and rejected fail closed by every C, Kotlin and Python validator,
+  writer and reader.
+- **Versioning and readers.** The added enum value is pinned in the one shared
+  schema fixture and all C, Kotlin and Python writers, validators and readers
+  accept `ck=mixed`; old v2 readers reject the unknown source-kind value
+  (fail closed) rather than misreading the record. Count-only reports treat
+  `mixed` as a candidate-kind bucket (`by_candidate_kind`) under the existing
+  allowlist.
+- The later 2026-12-26 direction's ranking, input-latency deferral and atomic
+  recognition-token rules (`docs/SPEC-FRONTEND.md` §FE24) add no FE25 field,
+  order, record version or ring change: a mixed candidate not shown (including
+  below a measured display threshold) produces no suggestion record under the
+  existing hidden-row rule. The deferred-publish mechanism that keeps actually
+  shown rows recorded once is a design matter recorded in
+  `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Input-latency protection and
+  `docs/DESIGN-SUGGESTION-RECORD.md`, not new requirement text.
 
 ### FE26. Every feature option is settable, and impossible combinations are unavailable
 
