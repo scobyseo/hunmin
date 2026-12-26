@@ -808,6 +808,16 @@ recent candidates from §3.3. Data-default names (not layer options):
 - **Caching and async:** one refresh per key/generation; list cached and reused by
   accessors; no runtime replay, no full-lexicon scan, no radius-2 work. There is no
   asynchronous/idle search API in this implementation (radius 2 disabled).
+- **2026-12-26 later #339 revision (mixed pass off the key path):** the mixed
+  Latin stem + particle split pass is not part of the synchronous per-key
+  refresh budget. The key path only performs an O(1) gate and records a bounded
+  pending snapshot when `N >= mixed.min_typed_keys` (initial 3); a separate
+  append-only deferred call (`hunmin_buffered_preedit_candidate_mixed_pending` /
+  `..._mixed_refresh` proposal in `docs/DESIGN-MIXED-STEM-PARTICLE.md`
+  §Input-latency protection), invoked by frontends off the key path with a
+  deterministic split budget and generation check, computes and publishes mixed
+  candidates or is skipped. Moving the same synchronous cost to a later key is
+  not allowed; key handling latency is the constraint.
 
 ## 4. Lexicon and data
 
@@ -1059,6 +1069,24 @@ entry (`candidate_show_exact=0`), never auto-apply, and never compute ranking or
 provisional relative-confidence percentage defined in §11.2; fewer than two shown shows
 no percentage.
 
+**2026-12-26 later #339 revision (ranked competition, mixed display floor):**
+for new data (`candidate/3`) the blanket whole-reading suppression is replaced
+by ranked competition: valid mixed and whole-reading/other interpretations stay
+in the same ranked list, ordered most likely first by the shared score,
+source weights, `mixed_weight`/`mixed_bias` and available features/context,
+with no auto-apply. The exact typed-word guard still hides the exact typed entry
+when `candidate_show_exact=0` (it does not suppress mixed or other
+interpretations); with `candidate_show_exact=1` the exact typed entry keeps its
+existing exact-first order and mixed remains in the shown list. Each profile
+may carry optional finite `mixed_display_min_score`: a mixed candidate below
+that score floor is omitted from the shown list and produces no FE25 suggestion
+row, while other candidates are unaffected. The relative confidence formula
+(`relative-shown-softmax-v2`) is display-only and is not a threshold; threshold
+calibration and below-threshold behavior are defined in
+`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Ranking competition, collision evidence
+and display threshold. Legacy `candidate/2` `suppress_when_whole_recognized`
+remains honored by the updated engine.
+
 ### 6.2 Record features FE25 needs
 
 The engine supplies suggestion facts; the frontend supplies session identity, monotonic
@@ -1105,6 +1133,17 @@ the key path (or data loaded at context creation/background); measure warm and c
 load separately, and report RSS delta of the loaded artifact and peak during load.**
 The emulator and SM-S938N phone numbers exist in `docs/IMPLEMENTATION-456.md`;
 the design-named SM-F971N remains unmeasured.
+
+**2026-12-26 later #339 revision (mixed input-latency target):** the key-path
+targets above apply to `process_key` + synchronous `candidate_refresh` with
+the mixed feature enabled under worst-case staged data, and the mixed split
+pass contributes zero work there. The earlier synchronous hard-user mixed run
+measured p50 0.6207–0.6837 ms (>0.5 ms p50 target), p95 0.6502 ms, max 2.0264 ms
+(`docs/IMPLEMENTATION-456.md`), which is why the mixed pass is deferred off the
+key path (`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Input-latency protection). The
+deferred invocation and total publish delay are measured separately on PC and
+`[device]`; they are not key-refresh latency, and the feature may be skipped
+when its bounded deferred budget cannot run safely.
 
 Memory: shared lexicon state is 3.7–3.9 MB per layout for keys+frequencies, context a
 few MB packed (actual size to measure), error/ranking files small, no ≤2 deletion
@@ -1580,6 +1619,14 @@ FE25 record schema is unchanged: the record already stores per-candidate `sc`; t
 exposes derived count-only aggregates under `confidence_stats` in `report.json`/`meta.json`
 (`docs/DESIGN-SUGGESTION-RECORD.md` §EVAL-READER-REPORT) with no raw text. Calibration
 from live records remains future work.
+
+**2026-12-26 later #339 revision (threshold separate from relative confidence):**
+the relative confidence percentage above remains uncalibrated and display-only;
+it is never used as a display threshold. The optional profile score floor
+`mixed_display_min_score` (measured from acceptance/false-offer calibration in
+`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Display threshold and confidence
+measurement) hides only mixed candidates below the floor and gives them no
+suggestion record. No FE25 field or formula changes.
 
 **Tests:** margin with two or more live candidates is finite and identical for
 `candidate_max=1` and `candidate_max=5` (truncation does not change the pre-list

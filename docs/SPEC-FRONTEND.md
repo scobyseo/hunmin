@@ -474,6 +474,32 @@ formula/boundary-delivery change; and the provisional measurement-gated initial
 data values recorded in `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Settled decisions
 and verification.
 
+The later maintainer direction on the #339 design revision (2026-12-26,
+verbatim):
+
+> "아예 없으면 좋겠지만, 있는 건 어쩔 수 없고, 그렇다면, 후보 순위를 잘 매기고, 가장 가능성이 높은 것을 잘 추천해야겠네."
+
+> "명령행이나 프로그래밍 언어에서 나온 단어들은 조합을 할 수 없는 단어들이니까, 조합하면 안된다는 표시를 붙이는 방식으로 진행하는 게 어때?"
+
+> "삭제할 이유가 있으면 삭제해도 돼."
+
+> "최악 성능 조건으로 도저히 시간을 못 맞출 것 같으면 기능이 항상 동작하지 않아도 되거든. 예를 들어서 키 세 개 입력 이후에 반응을 해도 상관없어. 가장 큰 문제는 이 기능이 동작하기 때문에 입력이 지연되는 거야. 그런 문제가 없다면 반응이 늦게 나오는 건 큰 문제가 아니야."
+
+This later direction adds no new requirement id. The mechanism is recorded in
+`docs/DESIGN-MIXED-STEM-PARTICLE.md`: command/code source tokens remain in
+recognition data with an atomic/non-combinable marker (not deleted unless a
+recorded reason/provenance policy exists; English dictionary and user words
+remain combinable; `dms` remains command vocabulary but `sample`+`dms` is not a
+compound); genuine particle/ending ↔ English collisions are ranked among the
+valid interpretations in the shared candidate model using its existing
+features/context, most likely first, with no auto-apply and configurable
+selection keys/limits preserved (below the measured display threshold the
+mixed candidate is not shown); and the mixed pass never delays key input — it
+runs off the key path, may respond after a minimum key count (initial 3), and
+may be skipped when its bounded work cannot run safely. The candidate-only,
+mode-unchanged, Latin-layer/autoswitch-ON scope and the other bullets below are
+unchanged.
+
 Under autoswitch ON, in the Latin composing layer, when the raw key run can be
 split into a recognized Latin stem followed by keys that read as a Korean
 particle on the active Hangul layout, the shared candidate model offers the
@@ -682,6 +708,12 @@ and old v2 validators/readers reject unknown `ck=mixed` fail closed.
   (fail closed) rather than misreading the record. Count-only reports treat
   `mixed` as a candidate-kind bucket (`by_candidate_kind`) under the existing
   allowlist.
+- The later 2026-12-26 direction's ranking, input-latency deferral and atomic
+  recognition-token rules (`docs/SPEC-FRONTEND.md` §FE24) add no FE25 field,
+  order, record version or ring change: a mixed candidate not shown (including
+  below a measured display threshold) produces no suggestion record under the
+  existing hidden-row rule, and a deferred mixed candidate is recorded only
+  when actually shown.
 
 ### FE26. Every feature option is settable, and impossible combinations are unavailable
 

@@ -429,13 +429,31 @@ benchmark.
 
 ## Mixed stem+particle data regeneration (#339 implementation)
 
-Status: **implemented 2026-12-26; regenerated deterministically through the
-builder with `--model-version candidate/2` from the same approved public inputs
-whose logical ids and SHA-256 hashes are recorded in `meta.json`.** The design
-is `docs/DESIGN-MIXED-STEM-PARTICLE.md`; the requirement text is
-`docs/SPEC-FRONTEND.md` §FE24/§FE25 and the data contract is
-`docs/SPEC-SCHEMA.md` §Shared recognition data. No artifact field was hand
+Status: **historical implementation record for the earlier 2026-12-26
+`candidate/2` state; implemented 2026-12-26 and regenerated deterministically
+through the builder with `--model-version candidate/2` from the same approved
+public inputs whose logical ids and SHA-256 hashes are recorded in
+`meta.json`.** The design is `docs/DESIGN-MIXED-STEM-PARTICLE.md`; the
+requirement text is `docs/SPEC-FRONTEND.md` §FE24/§FE25 and the data contract
+is `docs/SPEC-SCHEMA.md` §Shared recognition data. No artifact field was hand
 edited.
+
+**Dated follow-up pointer (2026-12-26, later same day):** after this
+implementation, the maintainer gave further #339 direction (ranked competition
+instead of blanket whole-reading suppression, atomic/non-combinable marker on
+command/code tokens, and a mixed pass that never delays key input). The living
+design revision is `docs/DESIGN-MIXED-STEM-PARTICLE.md` (including its
+`## Maintainer direction for this revision`, measured collision/atomic facts,
+`candidate/3` target data contract and off-key-path latency mechanism). The
+current tree still holds this `candidate/2` implementation and data; nothing
+below is claimed to implement the later revision. Statements below about
+`suppress_when_whole_recognized=true`/whole-reading suppression, the
+`sampledms` compound-guard test premise, and synchronous hard-user refresh
+p50 0.6207–0.6837 ms > 0.5 ms are therefore historical for `candidate/2`; the
+next implementation regenerates `candidate/3` (including atomic marker/ranked
+competition/off-key-path deferred mixed pass) and adds its own dated record
+here. Historical measurements below remain valid for the artifact/code they
+measured and are not updated or erased.
 
 ### Builder command (run from repo root, `build-mingw/hunmin-sim.exe`)
 
