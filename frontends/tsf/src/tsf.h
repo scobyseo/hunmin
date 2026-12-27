@@ -164,6 +164,14 @@ struct TsfCore {
     /* FE24: the posted interim candidate drain completed (accepted-now true,
      * refused false) for the selected round seq. */
     virtual void OnCandidateDrainResult(bool accepted, uint64_t seq) = 0;
+    /* Issue #512 / design §3.1: whether the posted interim path still has a
+     * focused edit context to write into. Checked before a timer or
+     * FlushPending runs a pending write/drain. */
+    virtual bool DeliveryHasFocus() = 0;
+    /* Issue #512: the poster observed focus loss before its pending write ran;
+     * the shell discards the in-flight word/state exactly like a focus-loss
+     * callback so no late write or popup survives. */
+    virtual void OnDeliveryFocusLost() = 0;
 };
 
 /* FE24 candidate replacement status (docs/DESIGN-TSF-CANDIDATE.md §3.2):
@@ -240,6 +248,13 @@ struct Delivery {
      * TsfCore::OnCandidateDrainResult(false, seq) so the selected round settles
      * explicit UNKNOWN preserving sd. */
     virtual bool CancelPendingCandidateDrain() { return false; }
+    /* Issue #512 focus-loss cleanup: drop every pending operation (posted
+     * write/boundary/candidate timers, replacement/dead-copy text, span and
+     * cached-control bookkeeping) before it can write stale text into the old
+     * or a new document. A queued candidate drain still reports
+     * TsfCore::OnCandidateDrainResult(false, seq) exactly once so the
+     * selected round settles explicit UNKNOWN preserving sd. */
+    virtual void DiscardPendingState() {}
     /* Backspace before a queued selected candidate settles: drop the queued
      * drain silently; the candidate flow settles backspace-undone itself. */
     virtual void DropPendingCandidateDrain() {}
@@ -499,6 +514,8 @@ public:
     bool ApplyCandidateText(ITfContext *pic, const std::wstring &text) override;
     void OnDeliverySettled(ITfContext *pic) override;
     void OnCandidateDrainResult(bool accepted, uint64_t seq) override;
+    bool DeliveryHasFocus() override;
+    void OnDeliveryFocusLost() override;
     int ApplyCandidateJudgement(ITfContext *pic, int language) override;
     /* CandBackend */
     Delivery *ActiveDelivery() override { return delivery_; }
@@ -540,7 +557,7 @@ public:
      * focused. Both key phases ask this before claiming or feeding. */
     bool HasEditContextFocus(ITfContext *pic);
     /* Drop the in-flight word and any live composition without delivering
-     * or judging it (keystroke focus loss, issue #420). */
+     * or judging it (keystroke/keyboard focus loss, issues #420 and #512). */
     void DiscardInFlightWord();
     void FlushPendingDocWrites() {
         delivery_->FlushPending();

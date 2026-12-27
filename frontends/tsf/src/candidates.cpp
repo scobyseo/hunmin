@@ -561,10 +561,19 @@ public:
             ApplyLocalPendingJudgement(nullptr, localLang);
         } else {
             suggestRefused_++;
-            if (session && pendingRound_ && pendingSelected_ && pendingSelectedValid_) {
-                const uint64_t endUs = hunmin_session_now_us(nullptr);
-                const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
-                (void)hunmin_suggestion_settle_v2(session, seq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt, UINT64_MAX, NULL, NULL);
+            if (session && pendingRound_) {
+                if (pendingSelected_ && pendingSelectedValid_) {
+                    const uint64_t endUs = hunmin_session_now_us(nullptr);
+                    const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
+                    (void)hunmin_suggestion_settle_v2(session, seq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt, UINT64_MAX, NULL, NULL);
+                } else {
+                    /* Issue #512 validation rec 5: select failed so the queued
+                     * drain has seq 0 and no chosen row was recorded selected
+                     * (pendingSelected_ false). Focus loss/abandonment still
+                     * settles the original pending round explicitly UNKNOWN
+                     * instead of dropping tracking with it left pending. */
+                    SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
+                }
             }
             /* Refused/abandoned: discard the local pending judgement, no switch. */
         }

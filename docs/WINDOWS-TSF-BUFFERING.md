@@ -154,6 +154,62 @@ and whether the reported loss of a `V` is either of these shapes - the TIP log
 carries no host-side document text, so a live replay is still the measurement
 that would settle it.
 
+## Window-switch focus loss discards the word and pending interim writes (2026-12-27, issue #512)
+
+TSF20 defined keystroke focus loss (`ITfKeyEventSink::OnSetFocus(FALSE)`), and #401 scoped the
+client-text notes to one document manager, but the thread manager's null focus
+(`ITfThreadMgrEventSink::OnSetFocus(nullptr, prev)`) — the window switch to another app/thread — was
+ignored: `CTextService::OnSetFocus` only acted on a non-null document manager. Returning to the same
+context then hit `ApplyContextChange`'s `lastCtx_ == pic` early return with the old layer,
+composition, suggestion/candidate/mixed state still alive, and the interim delivery could still run
+a posted write or boundary drain after focus loss.
+
+The rule now, pinned by tier-F1 `tsf-test` under the default and `HUNMIN_SUGGESTION_RECORD=ON`
+builds:
+
+- `OnSetFocus((ITfDocumentMgr *)nullptr, prev)` calls `DiscardInFlightWord()`: no document write,
+  the live composition ends empty, layer/display/notes reset, pending suggestion/candidate/mixed
+  state settles/hides in the FE25/TSF order (UNKNOWN preserving `sd`, no late mixed publish/popup),
+  and a same-context return starts one fresh composition. It is idempotent with
+  `OnSetFocus(FALSE)`; `lastCtx_` is kept so the next different document still runs FE23's
+  settlement and context-ring clear.
+- `DiscardInFlightWord()` cancels every pending interim operation through
+  `Delivery::DiscardPendingState` (`kPendingWrite`/`kPendingDrain`/`kPendingCandidateDrain`,
+  `pendingReplacement_`, `pendingDeadCopy_`, candidate fields, `preStart_`/`preLen_`, cached
+  `interimHwnd_`); a later timer/`FlushPending` checks focus/context and cannot alter the old or a
+  new document, while a queued candidate drain refuses once (UNKNOWN preserving `sd`).
+
+Follow-up (same date, coordinator review): a non-null document/context switch
+(`ApplyContextChange`, reached by `SettleOldDocumentNotes`, `TrackKeyContext` and non-null
+`OnSetFocus(ITfDocumentMgr*)`) now calls the same `Delivery::DiscardPendingState()` before
+`lastCtx_` updates, so a queued regular `kPendingWrite`/`kPendingDrain` cannot write an old span into
+the old control or the new document's control; same-document view switches keep the FE23 layer/ring
+and different-document switches keep the settlement/ring clear. The `Dispatch()` focus guard is now
+covered directly by dropping `ITfThreadMgr::GetFocus` to null and calling
+`FlushPendingDocWrites()` without any `OnSetFocus` callback (pending write, boundary drain, candidate
+drain, and a freshly reset control; dead-copy and Hanja-replacement effects covered through the real
+EDIT host). Record-ON validation recommendation 5 is fixed in the same cleanup path: when
+`ChooseSuggestion`'s selection write fails, the queued candidate drain has seq 0 and no selected row,
+and focus-loss refusal now settles the original pending round's rows explicit `UNKNOWN` instead of
+dropping tracking while they stay pending.
+
+Tests: `PassthroughBoundaryTest.ThreadMgrNullFocusLossDiscardsInFlightWordWithoutWriting`,
+`ThreadMgrNullFocusLossThenSameContextStartsFreshComposition`,
+`ThreadMgrNullFocusLossClearsFusedNoteOnSameContextReturn`; SuggestionTest
+`NullThreadFocusLossDiscardsAndCleansSuggestionState`,
+`NullThreadFocusLossClosesHanjaCandidateWindow`, `NullThreadFocusLossStopsPendingMixedPublish`,
+`FocusLossThenDifferentDocumentDoesNotInheritContextRing`,
+`NullThreadFocusLossSettlesSelectedInterimPendingUnknownPreservingSd`,
+`InterimPendingWriteAndDrainCancelledOnFocusLoss`, `DispatchFocusGuardCleansPendingInterimWrite`,
+`DispatchFocusGuardCleansPendingInterimDrain`, `DispatchFocusGuardCancelsPendingCandidateDrain`,
+`DifferentDocumentSwitchCancelsPendingInterimWrites`,
+`SameDocumentSwitchCancelsPendingInterimWritesAndPreservesLayer`,
+`StaleSelectQueuedDrainFocusCleanupSettlesOriginalPendingRound`; LegacyTest
+`FocusGuardCleanupClearsPendingDeadCopy`, `FocusGuardCleanupClearsPendingReplacement`.
+
+Not measured here: live host/window-switch replay remains `[person]` (environment-bound); tier-F1 is
+`[ctest]`.
+
 ## The automatic switch, measured live (2026-11-02, issue #216)
 
 ReqMode8's MODES-symmetric-rule line is judged in the mock; what the client does with the keys was not.

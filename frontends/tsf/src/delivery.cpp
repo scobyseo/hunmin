@@ -180,6 +180,31 @@ public:
         KillTimer(nullptr, kWriteTimerId);
     }
 
+    /* Issue #512 focus-loss cleanup: cancel every pending operation and drop
+     * the span/control bookkeeping so a late timer or FlushPending cannot
+     * write stale text into the old control or a new document's control. A
+     * queued candidate drain still refuses exactly once, settling the
+     * selected round UNKNOWN preserving sd through the shell. */
+    void DiscardPendingState() override {
+        const PendingWrite kind = pendingWriteKind_;
+        const uint64_t seq = pendingCandidateSeq_;
+        pendingWriteKind_ = kPendingNone;
+        KillTimer(nullptr, kWriteTimerId);
+        pendingCandidateText_.clear();
+        pendingCandidateHas_ = false;
+        pendingCandidateSeq_ = 0;
+        pendingReplacement_.clear();
+        pendingDeadCopy_.clear();
+        preStart_ = 0;
+        preLen_ = 0;
+        interimHwnd_ = nullptr;
+        if (kind == kPendingCandidateDrain) {
+            hunmin_logger.log("interim candidate drain cancelled by focus loss: seq=%llu\n",
+                              (unsigned long long)seq);
+            core_->OnCandidateDrainResult(false, seq);
+        }
+    }
+
     /* A commit arriving from the engine (the syllable unit delivers each
      * finalised syllable here; the buffered unit delivers only at the
      * boundary). The text REPLACES the span's current content and the span
@@ -212,6 +237,16 @@ public:
      * key events' entry (the mock tests drive it directly - they never
      * pump). */
     void Dispatch() {
+        if (pendingWriteKind_ == kPendingNone)
+            return;
+        /* DESIGN §3.1: the timer/FlushPending path checks focus/context before
+         * refreshing or writing; a lost focus closes/hides instead of writing
+         * stale text. The shell runs the full focus-loss cleanup, which also
+         * cancels this pending state. */
+        if (!core_->DeliveryHasFocus()) {
+            core_->OnDeliveryFocusLost();
+            return;
+        }
         PendingWrite kind = pendingWriteKind_;
         pendingWriteKind_ = kPendingNone;
         KillTimer(nullptr, kWriteTimerId);
@@ -231,8 +266,16 @@ public:
      * the app's input thread, so GetFocus() is it - default-sink
      * contexts refuse IID_ITfContextOwner (measured). */
     HWND ResolveControl(ITfContext *pic) {
-        if (interimHwnd_)
-            return interimHwnd_;
+        if (interimHwnd_) {
+            if (IsWindow(interimHwnd_))
+                return interimHwnd_;
+            /* The control this span belonged to is gone: refuse rather than
+             * re-resolving GetFocus() to an unrelated focused window. Focus
+             * loss clears interimHwnd_ so a new document resolves fresh. */
+            interimHwnd_ = nullptr;
+            hunmin_logger.log("interim: cached control gone\n");
+            return nullptr;
+        }
         HWND hwnd = GetFocus();
         if (!hwnd && pic) {
             ITfContextOwner *owner = nullptr;
@@ -241,6 +284,8 @@ public:
                 owner->Release();
             }
         }
+        if (!hwnd || !IsWindow(hwnd))
+            hwnd = nullptr;
         interimHwnd_ = hwnd;
         hunmin_logger.log("interim: control hwnd=%p\n", (void *)hwnd);
         return hwnd;

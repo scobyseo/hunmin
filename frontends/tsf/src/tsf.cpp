@@ -903,18 +903,28 @@ STDMETHODIMP CTextService::OnUninitDocumentMgr(ITfDocumentMgr *pdm) {
 STDMETHODIMP CTextService::OnSetFocus(ITfDocumentMgr *pdmFocus, ITfDocumentMgr *pdmPrevFocus) {
     hunmin_logger.log("TM-OnSetFocus pdmFocus=%p pdmPrev=%p modePid=%lu\n", (void *)pdmFocus, (void *)pdmPrevFocus,
                       (unsigned long)GetCurrentProcessId());
-    if (pdmFocus) {
-        /* FE23: a focused document manager change settles the suggestion from
-         * the captured final word, detaches the old composition with ring
-         * insertion suppressed, then clears the context ring for a document
-         * change (same-document keeps the ring). */
-        ITfContext *pic = nullptr;
-        HRESULT hrTop = pdmFocus->GetTop(&pic);
-        hunmin_logger.log("  GetTop hr=0x%lX pic=%p\n", (unsigned long)hrTop, (void *)pic);
-        if (pic) {
-            ApplyContextChange(pic);
-            pic->Release();
-        }
+    if (!pdmFocus) {
+        /* Issue #512 / TSF20: the thread manager reports no focused document
+         * (window switch to another app/thread). Discard the in-flight word
+         * without writing it, end any composition empty, clear the notes and
+         * settle/hide pending candidate/suggestion/mixed state, exactly like
+         * the keystroke sink's focus loss. `lastCtx_` is deliberately kept so
+         * a later different document still runs ApplyContextChange's FE23
+         * settlement/ring clear, while a same-context return sees the already
+         * discarded state and starts a fresh composition. */
+        DiscardInFlightWord();
+        return S_OK;
+    }
+    /* FE23: a focused document manager change settles the suggestion from
+     * the captured final word, detaches the old composition with ring
+     * insertion suppressed, then clears the context ring for a document
+     * change (same-document keeps the ring). */
+    ITfContext *pic = nullptr;
+    HRESULT hrTop = pdmFocus->GetTop(&pic);
+    hunmin_logger.log("  GetTop hr=0x%lX pic=%p\n", (unsigned long)hrTop, (void *)pic);
+    if (pic) {
+        ApplyContextChange(pic);
+        pic->Release();
     }
     (void)pdmPrevFocus;
     return S_OK;

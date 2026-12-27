@@ -78,14 +78,23 @@ bool CTextService::HasEditContextFocus(ITfContext *pic) {
     return same;
 }
 
+/* Issue #512: the posted delivery path asks the shell whether its last key
+ * context still has keyboard focus before a timer/FlushPending writes. */
+bool CTextService::DeliveryHasFocus() { return HasEditContextFocus(lastCtx_); }
+
+void CTextService::OnDeliveryFocusLost() { DiscardInFlightWord(); }
+
 void CTextService::DiscardInFlightWord() {
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyAbandonPending();
 #endif
-    /* FE24: cancel a queued interim candidate drain before it can replace the
-     * old span after focus loss; the refusal callback settles UNKNOWN. */
+    /* Issue #512 / FE24: cancel every pending interim operation (posted
+     * write/boundary drains, candidate drain, replacement/dead-copy text,
+     * span and cached control) before it can write stale text into the old
+     * or a new document after focus loss; the candidate-drain refusal
+     * callback settles a selected round UNKNOWN preserving sd. */
     if (delivery_)
-        delivery_->CancelPendingCandidateDrain();
+        delivery_->DiscardPendingState();
     /* FE24/FE25: settle pending suggestion rounds explicitly UNKNOWN (preserve
      * sd) and hide the suggestion BEFORE ending the composition and resetting
      * the layer, so no stale choice survives. */
@@ -611,11 +620,17 @@ void CTextService::ApplyContextChange(ITfContext *pic) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyAbandonPending();
 #endif
-    /* FE24: a context switch invalidates any queued interim candidate drain;
-     * its refusal callback settles the selected round UNKNOWN before the
-     * context settlement below. */
+    /* Issue #512 / FE24: a document/context transition invalidates every
+     * pending interim operation (regular posted write/boundary drain,
+     * candidate drain, replacement/dead-copy text, span/control bookkeeping)
+     * BEFORE lastCtx_ updates, using the focus-loss cleanup contract; the
+     * candidate-drain refusal callback settles the selected round UNKNOWN
+     * before the context settlement below. This prevents a stale old-span
+     * write into the old control or the new document's control; the ring and
+     * fused-copy note are still governed by the FE23 same/different-document
+     * branches below. */
     if (delivery_)
-        delivery_->CancelPendingCandidateDrain();
+        delivery_->DiscardPendingState();
     std::string finalWord;
     const bool have = CaptureTypedWordPrecomposed(&finalWord);
     if (cand_)
