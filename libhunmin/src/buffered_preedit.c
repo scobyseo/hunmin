@@ -1168,7 +1168,10 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
             if (word_layer_is_empty(l)) clear_empty_word_state(l);
         } else if (!(l->history_lost && layer_has_held_text(l))) {
             /* Clean empty layer (or only a delivered fixed prefix remains):
-             * decline/pass without a boundary or candidate-state wipe. */
+             * decline/pass without a boundary or candidate-state wipe. Clear
+             * the layer's delivered slot too: a declined BackSpace did not
+             * deliver an earlier key's commit (#515). */
+            set_commit(l, "");
             if (out) {
                 out->consumed = 0;
                 out->commit = "";

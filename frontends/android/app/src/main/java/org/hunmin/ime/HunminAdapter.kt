@@ -686,6 +686,10 @@ class HunminAdapter(
         onTextKey: ((keyBase: Int, layout: String) -> Unit)? = null,
     ): Boolean {
         if (layer == 0L) return false
+        /* This key's delivered answer starts empty. An early return below that
+         * commits directly records what it actually sent; a declined key must
+         * never leak a previous key's [delivered] into the trace. */
+        delivered = ""
 
         /* The key's MEANING is the layer's answer (issue #128, decision C): the
          * adapter maps the platform key into the shared vocabulary -- unshifted
@@ -713,7 +717,7 @@ class HunminAdapter(
         if (action == HUNMIN_KEY_BOUNDARY_PASS) {
             // A chord or an unmapped key cannot compose: it is a word boundary
             // AND a pass-through, and the key then reaches the client.
-            commitWord(ic_)
+            delivered = commitWord(ic_)
             return false
         }
 
@@ -731,7 +735,7 @@ class HunminAdapter(
             // Enter, punctuation reach the client AFTER the word lands. The
             // classifier already answered the same way above; this keeps the
             // non-null type for the mapping below.
-            commitWord(ic_)
+            delivered = commitWord(ic_)
             return false
         }
 
@@ -760,8 +764,14 @@ class HunminAdapter(
          * belongs in the client, in the unit the user chose (word at the
          * boundary, or per syllable). A declined key is a boundary the layer
          * has ALREADY delivered, so there is no second path here -- the shape
-         * the three adapters used to spell out separately. */
-        delivered = native.layerDelivered(layer)
+         * the three adapters used to spell out separately.
+         *
+         * FE18 exception (#515): a declined BackSpace is NOT a boundary -- it
+         * passes through to the client. Never read the delivered slot on that
+         * path, because a stale slot there would re-commit the previous word
+         * and the forwarded delete would truncate it. The shared layer clears
+         * the slot too; this guard keeps the adapter safe if it ever regresses. */
+        delivered = if (!used && base.code == 0x08) "" else native.layerDelivered(layer)
         if (delivered.isNotEmpty()) ic_.commitText(delivered, 1)
         updatePreedit(ic_)
         if (tracing) {

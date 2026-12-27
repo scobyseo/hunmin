@@ -85,6 +85,12 @@ class HunminInputMethodService : InputMethodService() {
             HunminAdapter(ctx, latinLayoutId, null, commitBehavior,
                 candidateOptions = candidateOptions)
 
+        /** KP27/#515: a forwarded touch key's press record carries the text THIS
+         *  key actually delivered and the layer's remaining preedit. Recording
+         *  preedit as `commit` hid a stale re-commit in ui.trace. */
+        internal fun forwardedTouchOutcome(delivered: String, preedit: String): TouchOutcome =
+            TouchOutcome("forwarded", false, delivered, preedit)
+
         /** SharedPreferences key for the commit unit; values [COMMIT_WORD] / [COMMIT_SYLLABLE]. */
         const val KEY_COMMIT_BEHAVIOR = "commit_behavior"
         const val COMMIT_WORD = "word"
@@ -2419,9 +2425,14 @@ class HunminInputMethodService : InputMethodService() {
             /* MEASURED (issue #299, bugs 2/3): the platform's default key
              * forwarding does NOT deliver a SYNTHESIZED KeyEvent to the app —
              * hardware events carry a keyboard source, ours do not. A declined
-             * touch key is forwarded EXPLICITLY, down and up. */
+             * touch key is forwarded EXPLICITLY, down and up.
+             *
+             * The press record's `commit` is what THIS key actually delivered
+             * (empty for a clean declined BackSpace), and `preedit` is the
+             * layer's remaining display. Recording preedit as commit hid a
+             * stale re-commit like #515 from ui.trace. */
             forwardTouchToApp(target, down, keyCode, metaState)
-            return TouchOutcome("forwarded", false, e.preedit(), "")
+            return forwardedTouchOutcome(e.lastDelivered(), e.preedit())
         }
         return TouchOutcome("engine", true, e.lastDelivered(), e.preedit())
     }
