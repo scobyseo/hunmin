@@ -545,7 +545,7 @@ TEST_F(SuggestionTest, ChooseDeliversCorrectedWordAndSettlesKept) {
     ASSERT_FALSE(ReadRing().records.empty());
 #endif
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0));
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada) + " ");
     EXPECT_FALSE(Snap().suggestActive);
     EXPECT_EQ(ctx->compositionEnds, 1);
 #ifdef HUNMIN_SUGGESTION_RECORD
@@ -611,7 +611,7 @@ TEST_F(SuggestionTest, DefaultF1F2SelectDisplayedRanks) {
     EXPECT_TRUE(testEat) << "default F1 selects displayed rank 0";
     Key(VK_F1, &downEat);
     EXPECT_TRUE(downEat);
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana))
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana) + " ")
         << "F1 commits displayed rank 0";
     EXPECT_FALSE(Snap().suggestActive);
     Teardown();
@@ -626,7 +626,7 @@ TEST_F(SuggestionTest, DefaultF1F2SelectDisplayedRanks) {
     EXPECT_TRUE(testEat) << "default F2 selects displayed rank 1";
     Key(VK_F2, &downEat);
     EXPECT_TRUE(downEat);
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada))
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada) + " ")
         << "F2 commits displayed rank 1";
     EXPECT_FALSE(Snap().suggestActive);
     Teardown();
@@ -643,7 +643,7 @@ TEST_F(SuggestionTest, ConfiguredSelectionKeyListSelectsDigitAndSpace) {
     EXPECT_TRUE(testEat) << "configured digit 1 selects rank 0";
     Key('1', &downEat);
     EXPECT_TRUE(downEat);
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana) + " ");
     EXPECT_FALSE(Snap().suggestActive);
     Teardown();
 
@@ -657,7 +657,7 @@ TEST_F(SuggestionTest, ConfiguredSelectionKeyListSelectsDigitAndSpace) {
     EXPECT_TRUE(testEat) << "configured Space selects rank 1";
     Key(VK_SPACE, &downEat);
     EXPECT_TRUE(downEat);
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada) + " ");
     EXPECT_FALSE(Snap().suggestActive);
     Teardown();
 
@@ -722,7 +722,7 @@ TEST_F(SuggestionTest, ConfiguredSelectKeyChoosesAndStaleChooseDoesNotSettle) {
     EXPECT_TRUE(testEat) << "configured selection key claimed in test phase";
     Key('X', &downEat);
     EXPECT_TRUE(downEat) << "configured selection key claimed in down phase";
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana) + " ");
     EXPECT_FALSE(Snap().suggestActive);
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
@@ -742,7 +742,7 @@ TEST_F(SuggestionTest, ConfiguredSelectKeyChoosesAndStaleChooseDoesNotSettle) {
     downEat = FALSE;
     Key(VK_SPACE, &downEat);
     EXPECT_TRUE(downEat) << "configured Space select key consumes";
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana) + " ");
     Teardown();
 
     /* Stale choose: invalidate the engine list behind an active suggestion;
@@ -777,7 +777,7 @@ TEST_F(SuggestionTest, StaleSelectStillDeliversChosenText) {
     ASSERT_EQ(0, hunmin_suggestion_session_reset(os)); /* record now stale */
     EXPECT_TRUE(svc->ChooseSuggestionAt(ctx, 0)) << "choose succeeds; delivery still happens";
     EXPECT_EQ(Snap().suggestStaleSelect, 1u);
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana) + " ");
     EXPECT_FALSE(Snap().suggestActive);
     Teardown();
 #else
@@ -1048,7 +1048,7 @@ TEST_F(SuggestionTest, InterimCandidateQueuedThenSettledKeptAtDrain) {
         EXPECT_TRUE(rank0->has_sd);
     }
     Flush(); /* posted candidate drain completes */
-    EXPECT_EQ(utf8(ctrl_.doc().c_str()), std::string(kGana)) << "interim span replaced with chosen text";
+    EXPECT_EQ(utf8(ctrl_.doc().c_str()), std::string(kGana) + " ") << "interim span replaced with chosen text";
     RingView after = ReadRing();
     ASSERT_TRUE(after.ok);
     ASSERT_EQ(after.records.size(), (size_t)2);
@@ -1061,7 +1061,7 @@ TEST_F(SuggestionTest, InterimCandidateQueuedThenSettledKeptAtDrain) {
 #endif
 }
 
-TEST_F(SuggestionTest, NativeEmptyReplacementEndsCompositionEmpty) {
+TEST_F(SuggestionTest, NativeEmptyReplacementDeliversTrailingSpace) {
     _putenv_s("HUNMIN_TSF_COMMIT_UNIT", "syllable");
     _putenv_s("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", "3");
     _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
@@ -1076,8 +1076,8 @@ TEST_F(SuggestionTest, NativeEmptyReplacementEndsCompositionEmpty) {
     ASSERT_NE(row, -1) << "candidate 가 (empty remainder after delivered prefix) not shown";
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, row));
     EXPECT_FALSE(ctx->compositionActive);
-    EXPECT_EQ(utf8(ctx->compositionText), std::string("")) << "empty remainder ends composition empty";
-    EXPECT_EQ(utf8(ctx->doc), std::string(kGa)) << "document prefix kept; held preedit removed";
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(" ")) << "empty remainder delivers one trailing space";
+    EXPECT_EQ(utf8(ctx->doc), std::string(kGa) + " ") << "document prefix kept and trailing space delivered; held preedit removed";
     EXPECT_TRUE(ctx->insertions.empty()) << "not the early-returning InsertText path";
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
@@ -1320,7 +1320,7 @@ TEST_F(SuggestionTest, RowClickAcceptsCurrentSuggestionAndIgnoresStaleRow) {
     EXPECT_TRUE(Snap().suggestActive);
     svc->ClickSuggestionRowAt(0);
     EXPECT_FALSE(Snap().suggestActive);
-    EXPECT_EQ(utf8(ctx->compositionText), want) << "row click accepted the shown suggestion";
+    EXPECT_EQ(utf8(ctx->compositionText), want + " ") << "row click accepted the shown suggestion";
     Teardown();
 }
 
@@ -1473,7 +1473,7 @@ TEST_F(SuggestionTest, ContextRingRetainedAfterChooseNativeAndInterim) {
     const double baseInterim = CandidateScoreOf(kGada);
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0));
     Flush(); /* candidate drain: accepted-now, no ComposeReset */
-    EXPECT_EQ(utf8(ctrl_.doc().c_str()), std::string(kGana));
+    EXPECT_EQ(utf8(ctrl_.doc().c_str()), std::string(kGana) + " ");
     TypeSug("k");
     ASSERT_TRUE(Snap().suggestActive);
     EXPECT_NE(CandidateScoreOf(kGada), baseInterim) << "context ring retained after interim choose";
@@ -1862,7 +1862,7 @@ TEST_F(SuggestionTest, V2RecordFieldsConfidenceAndDigitSelection) {
     EXPECT_TRUE(testEat) << "open list claims default F2";
     Key(VK_F2, &downEat);
     EXPECT_TRUE(downEat);
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada))
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada) + " ")
         << "F2 commits displayed rank 1";
     EXPECT_FALSE(Snap().suggestActive);
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(Snap().layer), -1)
@@ -1978,7 +1978,7 @@ TEST_F(SuggestionTest, LatinOnCandidatesV2AndModeSwitch) {
     }
 #endif
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, helloRow));
-    EXPECT_EQ(utf8(ctx->compositionText), std::string("receive"));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string("receive "));
     EXPECT_FALSE(Snap().hangulMode) << "same-language Latin selection keeps Latin";
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(Snap().layer), -1);
 #ifdef HUNMIN_SUGGESTION_RECORD
@@ -2006,7 +2006,7 @@ TEST_F(SuggestionTest, LatinOnCandidatesV2AndModeSwitch) {
         if (s.suggestRows[i] == "hello") row = (int)i;
     ASSERT_GE(row, 0) << "opposite Latin hello offered in Hangul layer";
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, row));
-    EXPECT_EQ(utf8(ctx->compositionText), std::string("hello"));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string("hello "));
     EXPECT_FALSE(Snap().hangulMode) << "opposite Latin selection switched to Latin";
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(Snap().layer), -1);
 #ifdef HUNMIN_SUGGESTION_RECORD
@@ -2058,7 +2058,7 @@ TEST_F(SuggestionTest, LatinCommitUnitGatingWordUnitAndSyllable) {
         if (s.suggestRows[i] == "receive") row = (int)i;
     ASSERT_GE(row, 0);
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, row));
-    EXPECT_EQ(utf8(ctx->compositionText), std::string("receive"));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string("receive "));
     Teardown();
 }
 
@@ -2113,7 +2113,7 @@ TEST_F(SuggestionTest, MixedStemParticleCandidateOnAndOff) {
     for (const auto &r : s.suggestRows) rowsDump += "[" + r + "]";
     ASSERT_GE(mixedRow, 0) << "samplejgs offers sample\xEC\x9D\x80, rows=" << rowsDump;
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, mixedRow));
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kSampleEun));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kSampleEun) + " ");
     EXPECT_FALSE(Snap().hangulMode) << "mixed selection keeps the Latin mode";
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(Snap().layer), -1);
 #ifdef HUNMIN_SUGGESTION_RECORD

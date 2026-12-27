@@ -472,6 +472,12 @@ public:
         const int chosenJudged = hunmin_buffered_preedit_take_judgement(layer);
         std::string chosenNfd = out.commit ? out.commit : "";
         std::string chosenPre = HunminPrecompose(chosenNfd.c_str());
+        /* FE24 2026-12-27 (#514): out.commit carries one trailing ASCII space
+         * for delivery only. FE25 final-word capture keeps the unsuffixed
+         * candidate/remainder text so outcome classification is unchanged. */
+        std::string chosenWordPre = chosenPre;
+        if (!chosenWordPre.empty() && chosenWordPre.back() == ' ')
+            chosenWordPre.pop_back();
         const uint64_t nowUs = hunmin_session_now_us(nullptr);
         uint64_t selectedSeq = 0;
         bool selectOk = false;
@@ -501,7 +507,7 @@ public:
         if (result == CandidateDeliveryAcceptedNow) {
             if (selectOk && session && pendingRound_) {
                 const uint64_t endUs = hunmin_session_now_us(nullptr);
-                (void)hunmin_suggestion_session_round_boundary_at_v2(session, chosenPre.c_str(), endUs);
+                (void)hunmin_suggestion_session_round_boundary_at_v2(session, chosenWordPre.c_str(), endUs);
             }
             /* Settlement precedes the mode switch; the value comes from the
              * local drain, never another engine read. */
@@ -514,7 +520,7 @@ public:
             pendingDrainSeq_ = selectedSeq;
             pendingChooseLanguage_ = chosenJudged;
             if (selectOk)
-                pendingDrainText_ = chosenPre;
+                pendingDrainText_ = chosenWordPre;
             else
                 pendingDrainText_.clear();
         } else {

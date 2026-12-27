@@ -848,7 +848,7 @@ void scheduleEvent(Instance *instance) {
                     << "FE24 suggestion did not create the suggestion ring";
             }
 #endif
-            tf->call<ITestFrontend::pushCommitExpectation>("\uac00\ub098");
+            tf->call<ITestFrontend::pushCommitExpectation>("\uac00\ub098 ");
             FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_Return), false));
             FCITX_ASSERT(!cic->inputPanel().candidateList());
             FCITX_ASSERT(panelOf(cic).toString().empty());
@@ -858,7 +858,7 @@ void scheduleEvent(Instance *instance) {
             tap(candUuid, Key("k"));
             tap(candUuid, Key("f"));
             FCITX_ASSERT(cic->inputPanel().candidateList());
-            tf->call<ITestFrontend::pushCommitExpectation>("\uac00\ub098");
+            tf->call<ITestFrontend::pushCommitExpectation>("\uac00\ub098 ");
             FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_F1), false))
                 << "default F1 selection key declined";
             FCITX_ASSERT(!cic->inputPanel().candidateList());
@@ -866,7 +866,7 @@ void scheduleEvent(Instance *instance) {
             tap(candUuid, Key("k"));
             tap(candUuid, Key("f"));
             FCITX_ASSERT(cic->inputPanel().candidateList());
-            tf->call<ITestFrontend::pushCommitExpectation>("\uac00\ub2e4");
+            tf->call<ITestFrontend::pushCommitExpectation>("\uac00\ub2e4 ");
             FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_F2), false))
                 << "default F2 selection key declined";
             FCITX_ASSERT(!cic->inputPanel().candidateList());

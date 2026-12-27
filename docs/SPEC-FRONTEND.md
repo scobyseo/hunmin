@@ -352,6 +352,19 @@ its design (the measured causes are in `docs/CANDIDATE-MODEL.md`).
   word the layer holds and is delivered as that text; in syllable-unit commit, where
   earlier syllables are already in the client, only the part the layer still holds is
   replaced (`FE5`, `FE18`). Declining keeps the typed text.
+- **2026-12-27 amendment (issue #514) — trailing space after a chosen candidate.**
+  Maintainer direction (verbatim):
+
+  > "후보창에서 후보를 선택하면 후보 문자열 다음에 스페이스가 붙어야 해. 지금은
+  > 스페이스 없이 commit되어서 스페이스를 추가로 눌러야 하는데, 이게 꽤 성가셔."
+
+  Selecting a FE24 candidate delivers the candidate text followed by exactly one
+  ASCII space (`U+0020`). When `FE5`/`FE18` has already delivered a prefix and only
+  the held remainder is committed, the final delivered text is the full candidate
+  plus one space; when the remainder is empty, the committed text is the single
+  space. The space is delivered text only: it is not part of the candidate
+  identity, rank or FE25 hash/outcome, is not a key event, and stale/failed
+  selection commits nothing. FE21 Hanja selection is unchanged.
 - **Every frontend presents it.** TSF, fcitx5, IBus and Android present candidates
   through their own candidate surfaces; ranking, guards and candidate generation live in
   the engine, never in a frontend (`ReqMode3`, `FE2`).

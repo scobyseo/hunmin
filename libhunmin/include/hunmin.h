@@ -862,8 +862,10 @@ HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_model_version(const 
  * syllable normalization/NFD in the Hangul layer for Hangul candidates, UTF-8
  * code-point prefix match and suffix output for Latin candidates), clear
  * composing/engine/pending-restore state and the candidate list, fill out
- * (consumed=1, commit = replacement text, preedit="") and set delivered to
- * out.commit. Sets the pending judgement to the candidate language when it
+ * (consumed=1, commit = replacement text followed by one ASCII space, preedit="")
+ * and set delivered to out.commit (FE24 2026-12-27 trailing-space amendment,
+ * issue #514; the space is not part of the candidate identity/FE25 text). Sets
+ * the pending judgement to the candidate language when it
  * differs from the active layer language, none when the same; clears any prior
  * pending judgement at entry (so a failed/stale choose cannot leave one).
  * Returns 1; 0 for stale/out-of-range index or ineligible candidate, changing

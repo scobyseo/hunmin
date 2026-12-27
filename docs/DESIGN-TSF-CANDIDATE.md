@@ -183,7 +183,8 @@ that clears layer state:
 - **Native syllable commit unit (FE5):** each finalised syllable arrives as `out.commit` and
   `InsertText` ends the composition with it; the layer records `client_prefix` and advances the held
   span. Refresh runs after delivery, searches whole-word `word_keys`, and the engine filters at
-  complete delivered syllables; `choose` returns only the remainder after `client_prefix`.
+  complete delivered syllables; `choose` returns only the remainder after `client_prefix` plus the
+  FE24 2026-12-27 one-ASCII-space delivery suffix (FE25 final-word capture uses the unsuffixed text).
 - **Interim:** `process_key` → `InsertText` for `out.commit` if any → `Consumed(pic)` posts
   `InterimWrite`. `InterimWrite` calls `TakeFinishedWord` (invalidating candidates via `take_word`),
   rewrites the in-flight span, then calls `TsfCore::OnDeliverySettled(nullptr)` (shell uses
@@ -240,8 +241,9 @@ Exact order and failure handling (stale `choose` must not mutate/settle an unrel
    timing; if `select` reports stale/nonzero (record overwritten/ingested), still deliver the chosen
    text the user asked for, log `record_stale_select`, and do **not** settle an unrelated seq; if
    `select` returns `0`, proceed with the outcome below.
-4. Deliver `out.commit` through
-   `Delivery::ApplyChosenCandidate(pic, text, &CandidateDeliveryResult)` with a three-state contract:
+4. Deliver `out.commit` (which includes the FE24 2026-12-27 one-ASCII-space delivery suffix)
+   through `Delivery::ApplyChosenCandidate(pic, text, &CandidateDeliveryResult)` with a three-state
+   contract; FE25 `round_boundary` final-word capture uses the unsuffixed candidate/remainder text:
    - **accepted-now** (native edit session succeeded): call `round_boundary` for the selected round
      (kept with `sd` and `dt`).
    - **queued** (interim posted candidate drain): keep the selected round pending
@@ -631,13 +633,15 @@ the existing secure-field test. Cases:
 7. FE5 syllable commit, TSF interim and `word_cap`: final-word capture before boundary clear,
    `retyped` vs `dismissed`; `th`/`ew`/`ep` equal whole-word/key-count values from
    PREREQ-core-fe25-accessors with precomposed-once normal form and `th`/`fh` fixture vectors; choose
-   replaces only held span (multi-syllable or empty remainder), document prefix never rewritten;
+   replaces only held span (multi-syllable or empty remainder) and delivers the FE24 2026-12-27
+   trailing ASCII space, document prefix never rewritten;
    word_cap uses the same prefix filter; context ring retained after choose in native and interim.
 8. Delivery contract: three-state `accepted-now`/`queued`/`refused`; queued interim does **not**
    trigger `round_boundary`/kept until `OnCandidateDrainResult(true)`; focus loss/context
    switch/Deactivate cancel a queued interim candidate drain before it can write the old span;
    absent hwnd/span or failed native/interim drain → explicit settle `UNKNOWN` preserving `sd`, not
-   `kept`; native empty remainder ends composition empty without early-return `InsertText`.
+   `kept`; native empty remainder delivers the single trailing ASCII space (FE24 2026-12-27, #514)
+   without early-return `InsertText`.
 9. Mode/autoswitch ordering: at a word boundary with real autoswitch (`ApplyJudgement`), pending
    settles from captured final word (`dismissed`/`retyped`) before the switch, not `mode-switched`;
    a real `ToggleModeCore` press settles its captured word boundary outcome before switching, while

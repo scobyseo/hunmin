@@ -190,7 +190,7 @@ helper as `nativeLayerDelivered`), `candidate_kind`, `candidate_cause`,
 `candidate_feature(name)`, `candidate_score`, `candidate_margin`,
 `candidate_model_version`, `candidate_choose(layer, i)` (returns `Int`; replacement stays
 in the layer's delivered string, read through existing `nativeLayerDelivered`, keeping the
-valid empty-remainder syllable case distinct from stale `0`), `candidate_context_clear`,
+valid empty-remainder syllable case distinct from stale `0`; FE24 2026-12-27 delivers the one-space suffix), `candidate_context_clear`,
 `candidate_suspend`. **Required append-only engine additions (owner #456, ABI acceptance
 needed before implementation; §8.3):** `hunmin_buffered_preedit_candidate_typed_key_count`
 for FE25 `ew`; display-policy options/accessors `candidate_shown_max` and
@@ -311,13 +311,14 @@ convention).
 - **Tap selection and boundary (B4):** tapping the chip calls
   `commitCandidate(shownEntry.engineIndex)`: (1) `candidate_choose(layer, index)`; on 0
   (stale) change nothing, clear the chip and refresh on the next key; (2) on 1 read
-  `nativeLayerDelivered(layer)` (precomposed). If non-empty, deliver with `commitText` and
-  clear the composing flag with the existing `updatePreedit` sequence (same pair
-  `commitWord` uses). If it is validly empty (syllable-mode remainder `""`), do **not**
-  call `commitText("")`; clear the composing region through `updatePreedit` so the
-  delivered prefix stays (test `가` delivered + `나` held, candidate `가`). Word-unit mode
-  replaces the whole composing word once (FE4); syllable-unit mode replaces only the
-  held span (FE5; `DESIGN-CANDIDATE-MODEL.md` §2.4). (3) **The tap's commit is Android's
+  `nativeLayerDelivered(layer)` (precomposed). FE24 2026-12-27 (#514) already makes the
+  engine include exactly one trailing ASCII space (including an empty syllable remainder,
+  which delivers `" "`); deliver any non-empty text with `commitText` and clear the
+  composing flag with the existing `updatePreedit` sequence (same pair `commitWord` uses),
+  while defensively not calling `commitText("")` if text is empty. The delivered prefix
+  stays when only the space is committed (test `가` delivered + `나` held, candidate `가`).
+  Word-unit mode replaces the whole composing word once (FE4); syllable-unit mode replaces
+  only the held span (FE5; `DESIGN-CANDIDATE-MODEL.md` §2.4). (3) **The tap's commit is Android's
   word boundary**: with one service-captured `tapUs`, enqueue FE25 `select(handle,
   tapUs)` then `roundBoundary(handle, null, tapUs)` (§5.1/§5.3), so the record settles
   `kept` with `dt = sd = offer→tap` (floor-divided ms from the same `tapUs`). The
@@ -597,7 +598,8 @@ local ≠ CI because tier E1 registers only with `ANDROID_HOME`). Cases:
   and `candidate_show_exact` (1) change the displayed list without Kotlin changes; hidden
   exact entry maps the chip to the **engine index** (not shown rank); word-mode choose
   replaces once; syllable-mode choose replaces only the held remainder (`가`/`가나`, empty
-  remainder) leaving the delivered prefix; empty-remainder delivery calls no `commitText`;
+  remainder) leaving the delivered prefix, with exactly one trailing ASCII space including the
+  empty-remainder case delivering `" "`;
   stale choose changes nothing; missing data gives count 0/no strip; backspace makes
   refresh 0; mode/language/layout change clears; suspend clears list and Hanja open/close
   `suspend(0)` on every exit path; context clear at `onStartInput`/`onFinishInput`/

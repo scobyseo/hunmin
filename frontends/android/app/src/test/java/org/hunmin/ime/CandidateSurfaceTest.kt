@@ -378,14 +378,14 @@ class CandidateSurfaceTest {
         assertFalse("stale choose changes nothing", adapter.chooseCandidateDeliver(99, ic))
         assertTrue("stale choose keeps list", adapter.candidateCount() > 0)
         assertTrue(adapter.chooseCandidateDeliver(target, ic))
-        assertEquals("가나", ic.commits.last())
+        assertEquals("가나 ", ic.commits.last())
         assertFalse("choose clears the list", adapter.candidateCount() > 0)
         assertFalse(adapter.fe24ListOpen)
         adapter.close()
     }
 
     @Test
-    fun chooseSyllableModeReplacesOnlyHeldRemainderAndEmptySuffixDoesNotCommitEmpty() {
+    fun chooseSyllableModeReplacesOnlyHeldRemainderAndEmptySuffixDeliversSpace() {
         // dubeolsik syllable mode: 가 delivered, 나 held; choosing 가나 delivers 나 only
         val adapter = HunminAdapter(
             ctx, "dubeolsik", "us-qwerty", "syllable", candidateSurface = true,
@@ -403,7 +403,7 @@ class CandidateSurfaceTest {
         assertTrue(gi >= 0)
         val commitsBefore = ic.commits.size
         assertTrue(adapter.chooseCandidateDeliver(gi, ic))
-        assertEquals("only the held remainder is replaced", "나", ic.commits.last())
+        assertEquals("only the held remainder plus trailing space is delivered", "나 ", ic.commits.last())
         assertEquals(commitsBefore + 1, ic.commits.size)
         adapter.close()
 
@@ -423,7 +423,8 @@ class CandidateSurfaceTest {
         assertTrue("candidate 가 with empty suffix", emptyIdx >= 0)
         val commits2 = ic2.commits.size
         assertTrue(physical.chooseCandidateDeliver(emptyIdx, ic2))
-        assertEquals("valid empty remainder calls no commitText", commits2, ic2.commits.size)
+        assertEquals("empty remainder delivers one trailing space", commits2 + 1, ic2.commits.size)
+        assertEquals(" ", ic2.commits.last())
         assertEquals("", ic2.composing())
         physical.close()
     }
@@ -537,7 +538,7 @@ class CandidateSurfaceTest {
             assertEquals(1, adapter.candidateOpposite(hello))
             val toLatin = adapter.chooseCandidate(hello)
             assertTrue(toLatin != null)
-            assertEquals("hello", toLatin!!.text)
+            assertEquals("hello ", toLatin!!.text)
             assertEquals(HUNMIN_LANGUAGE_LATIN, toLatin.judgement)
             assertEquals("choose drains engine judgement", -1, adapter.takeJudgement())
             assertTrue(adapter.toggleLanguage(ic))
@@ -555,7 +556,7 @@ class CandidateSurfaceTest {
             assertEquals(0, adapter.candidateGuard(annyeong) and CandidatePresenter.GUARD_DIST0_FIRST_ENTRY)
             val toHangul = adapter.chooseCandidate(annyeong)
             assertTrue(toHangul != null)
-            assertEquals("안녕", toHangul!!.text)
+            assertEquals("안녕 ", toHangul!!.text)
             assertEquals(HUNMIN_LANGUAGE_HANGUL, toHangul.judgement)
             assertTrue(adapter.toggleLanguage(ic))
             assertTrue("Latin -> Hangul switch", adapter.isHangulLanguage())
@@ -716,7 +717,7 @@ class CandidateSurfaceTest {
             val generation = adapter.candidateListGeneration()
             assertTrue(adapter.chooseCandidateDeliverAt(idx2, generation, ic))
             assertEquals(before + 1, ic.commits.size)
-            assertEquals("go은", ic.commits.last())
+            assertEquals("go은 ", ic.commits.last())
             assertFalse("mixed selection leaves Latin active", adapter.isHangulLanguage())
             assertEquals("next key still Latin", -1, adapter.takeJudgement())
 
@@ -793,7 +794,7 @@ class CandidateSurfaceTest {
             assertEquals(-1, adapter.takeJudgement())
             val chosen = adapter.chooseCandidateAt(idx, gen)
             assertNotNull(chosen)
-            assertEquals("가나", chosen!!.text)
+            assertEquals("가나 ", chosen!!.text)
             assertTrue(adapter.chooseCandidateDeliverAt(idx, gen + 999L, ic).not())
         } finally {
             adapter.close()
