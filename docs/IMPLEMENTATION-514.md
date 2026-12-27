@@ -35,11 +35,17 @@ remainder plus one `U+0020` after `hm_cand_choose_text()` succeeds:
   are unchanged.
 
 TSF's `ChooseSuggestion` delivers `out.commit` (with the space) through
-`ApplyChosenCandidate`, but strips that one trailing space from the FE25
-`round_boundary` final-word capture so outcome settlement keeps the unsuffixed
-candidate/remainder text. Android delivers `choice.text` (with the space) and
-settles FE25 from the round handle/tap as before; the shared fcitx5/IBus candidate
-frontend never feeds `out.commit` into FE25 settlement.
+`ApplyChosenCandidate` and settles FE25 with `select_at_v2` plus
+`round_boundary_at_v2(session, NULL, endUs)` (accepted-now and accepted queued
+drain), so the selected round becomes `kept` with `sd`/`dt` and no `fh`. No
+frontend parses or strips the delivered space: the now-unused `pendingDrainText_`
+was removed. Android delivers `choice.text` (with the space) and settles FE25 with
+the round handle's `tap` (`select` + `roundBoundary(null, tapUs)`); the shared
+fcitx5/IBus candidate frontend uses `select` + explicit kept settle and never
+feeds `out.commit` into FE25 settlement. FE25 candidate-selection record fields are
+identical across those paths: selected `kept` with `sd`/`dt` and no `fh`; other
+shown rows `not-chosen` with no `sd`/`fh`; stale/failed choose commits nothing
+(including no space).
 
 Hanja/FE21 conversion and `hunmin_suggest_*` selection remain on their separate path
 and are unchanged.
@@ -51,19 +57,23 @@ and are unchanged.
 - `libhunmin/include/hunmin.h` — document the trailing space on `candidate_choose`.
 - `docs/SPEC-FRONTEND.md` — dated FE24 amendment.
 - `docs/DESIGN-CANDIDATE-MODEL.md` — API selection row and §2.4 replacement/FE25
-  final-word capture records commit + trailing space.
+  settlement records commit + trailing space, with selection settling via explicit/NULL
+  boundary rather than parsing delivered text.
 - `docs/DESIGN-AUTOSWITCH-CANDIDATES.md`, `docs/DESIGN-LINUX-CANDIDATE.md`,
   `docs/DESIGN-TSF-CANDIDATE.md`, `docs/DESIGN-ANDROID-CANDIDATE.md`,
-  `docs/DESIGN-MIXED-STEM-PARTICLE.md` — delivery/empty-remainder/FE25 capture prose
+  `docs/DESIGN-MIXED-STEM-PARTICLE.md` — delivery/empty-remainder/FE25 settlement prose
   aligned with the FE24 amendment.
-- `frontends/tsf/src/candidates.cpp` — deliver the spaced text while keeping FE25
-  round-boundary final-word capture unsuffixed.
+- `frontends/tsf/src/candidates.cpp` — delivers the spaced text and settles the
+  selected FE25 round through `round_boundary_at_v2(session, NULL, ...)` (no
+  delivery-space parsing/stripping); removes `pendingDrainText_`.
 - `frontends/android/app/src/main/java/org/hunmin/ime/HunminAdapter.kt` — comments
   describe the engine-delivered trailing space and stale choose committing nothing.
 - Tests updated to the new contract, with explicit stale/failed no-space assertions:
   - `libhunmin/tests/candidate-model-test.cpp`
   - `libhunmin/tests/candidate-frontend-test.c`
-  - `frontends/tsf/test/tsf-suggestion-test.cpp`
+  - `frontends/tsf/test/tsf-suggestion-test.cpp` (FE25 selection assertions pin
+    selected `kept` with `sd`/`dt` and no `fh`, other shown rows `not-chosen`, and
+    the queued accepted drain)
   - `frontends/android/app/src/test/java/org/hunmin/ime/CandidateSurfaceTest.kt`
   - `frontends/ibus/test/test_state.cpp`
   - `frontends/ibus/test/test_engine_ui.cpp`
@@ -92,6 +102,26 @@ and are unchanged.
 - fcitx5/IBus test expectations were updated in the tree; their Linux builds were not
   run on this Windows host (`builds-fcitx5-addon` skipped; CI/paired-Linux lane).
 
+## Follow-up verification (TSF FE25 alignment)
+
+- `cmake --build build-msvc --config Release --target tsf-test`, then
+  `ctest --test-dir build-msvc -C Release -R '^tsf-test$' --output-on-failure`:
+  1/1 passed (34.01 s).
+- `cmake --build build-msvc-record --config Release --target tsf-test`, then
+  `ctest --test-dir build-msvc-record -C Release -R '^tsf-test$' --output-on-failure`:
+  1/1 passed (89.02 s).
+- `ctest --test-dir build-mingw -R '^(engine-candidate-model|candidate-frontend)$'
+  --output-on-failure`: 2/2 passed.
+- `ctest --test-dir build-mingw -j16 -LE slow -E '^engine-android-e2e$'
+  --output-on-failure`: 134/134 passed, 7 skipped (`candidate-public-reproduction`,
+  `keymap-fixture`, `engine-android-goldens`, `engine-android-espresso`, `align-16k`,
+  `builds-fcitx5-addon`, `modes-corpus-selfcheck`).
+- `PYTHONUTF8=1 python3 tools/docs-lint.py --build-dir build-mingw`: 0 errors, 8
+  pre-existing warnings; `PYTHONUTF8=1 python3 tools/req-map-check.py`: all 117 rows
+  resolve; `git diff --check`: clean.
+- fcitx5/IBus/Android sources and tests were unchanged by this follow-up and were not
+  rebuilt/run here; their recorded FE24/FE25 results above stand.
+
 ## Alternatives considered
 
 - Append the space per frontend: rejected because four adapters would duplicate the
@@ -99,3 +129,7 @@ and are unchanged.
 - Append at input-method boundary handling instead of candidate selection: rejected
   because the requested action is specifically choosing a candidate; normal Space /
   boundary behavior must not change.
+- TSF-only strip of the delivery space for FE25 final-word capture: rejected because
+  no frontend may reinterpret delivered text and log analysis must not diverge across
+  frontends; TSF settles the selected round with a NULL final word like Android's tap
+  and the common frontends.

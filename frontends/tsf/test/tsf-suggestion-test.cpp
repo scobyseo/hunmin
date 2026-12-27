@@ -551,10 +551,21 @@ TEST_F(SuggestionTest, ChooseDeliversCorrectedWordAndSettlesKept) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
-    const hunmin_suggestion_record &rec = Latest(r);
-    EXPECT_STREQ("kept", rec.oc);
-    EXPECT_TRUE(rec.has_sd);
-    EXPECT_NE(rec.dt, UINT64_MAX);
+    const hunmin_suggestion_record *rank0 = LatestRank(r, 0);
+    ASSERT_NE(rank0, nullptr);
+    EXPECT_STREQ("kept", rank0->oc);
+    EXPECT_TRUE(rank0->has_sd);
+    EXPECT_NE(rank0->dt, UINT64_MAX);
+    EXPECT_FALSE(rank0->has_fh) << "selected kept carries no final-word hash";
+    uint64_t maxSid = 0;
+    for (const auto &row : r.records)
+        if (row.sid > maxSid) maxSid = row.sid;
+    for (const auto &row : r.records) {
+        if (row.sid != maxSid || row.rk == 0) continue;
+        EXPECT_STREQ("not-chosen", row.oc);
+        EXPECT_FALSE(row.has_sd);
+        EXPECT_FALSE(row.has_fh);
+    }
 #endif
     Teardown();
 }
@@ -1046,6 +1057,13 @@ TEST_F(SuggestionTest, InterimCandidateQueuedThenSettledKeptAtDrain) {
         ASSERT_NE(rank0, nullptr);
         EXPECT_STREQ("pending", rank0->oc) << "selected-uncommitted stays pending";
         EXPECT_TRUE(rank0->has_sd);
+        EXPECT_FALSE(rank0->has_fh);
+        for (const auto &row : r.records) {
+            if (row.rk == 0) continue;
+            EXPECT_STREQ("not-chosen", row.oc);
+            EXPECT_FALSE(row.has_sd);
+            EXPECT_FALSE(row.has_fh);
+        }
     }
     Flush(); /* posted candidate drain completes */
     EXPECT_EQ(utf8(ctrl_.doc().c_str()), std::string(kGana) + " ") << "interim span replaced with chosen text";
@@ -1055,6 +1073,8 @@ TEST_F(SuggestionTest, InterimCandidateQueuedThenSettledKeptAtDrain) {
     const hunmin_suggestion_record *afterRank0 = LatestRank(after, 0);
     ASSERT_NE(afterRank0, nullptr);
     EXPECT_STREQ("kept", afterRank0->oc) << "kept only at the drain boundary";
+    EXPECT_TRUE(afterRank0->has_sd);
+    EXPECT_FALSE(afterRank0->has_fh) << "queued accepted kept has no final-word hash";
     Teardown();
 #else
     GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";

@@ -1525,7 +1525,7 @@ and treat `""` as an observed empty final word:
 | `process_key` on FE18 Backspace | after the key, copy the edited text; if the edit emptied the composing word, `""` is the observed final word and is passed explicitly (never a post-clear accessor read) |
 | TSF interim `take_word()` | no pre-capture needed for the whole word (prefix grows, accessor still returns whole word); copy before a following focus `reset` |
 | `word_cap` half-flush inside `process_key` | accessor after the key returns the whole word including the flushed half; copy at the boundary/claim that ends the word |
-| `candidate_choose` | selection outcome's final word is the chosen candidate (`candidate_text(i)` in commitment form), unsuffixed; the delivered `out.commit` appends one ASCII space (FE24 2026-12-27, #514) that is not part of the candidate/FE25 text; copy the typed word beforehand only if the same round can still be abandoned; `choose` clears word state |
+| `candidate_choose` | selection settles the chosen round `kept` through `select` plus explicit settle or `round_boundary(NULL)` (no final-word classification); the delivered `out.commit` appends one ASCII space (FE24 2026-12-27, #514) that is not part of the candidate/FE25 text; copy the typed word beforehand only if the same round can still be abandoned; `choose` clears word state |
 | `reset`, `external_text`, `toggle_language`, layout/mode change | copy before; after the call text accessors are `""`/0 |
 
 A pre-call **snapshot** in this table always means the caller-owned buffer filled by
