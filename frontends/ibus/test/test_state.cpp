@@ -42,6 +42,7 @@ struct Recording {
     int list_events = 0;
     bool list_open = false;
     std::vector<std::pair<int, unsigned int>> deleted; /* FE22 */
+    int commit_calls = 0; /* one per host commit callback */
 
     void Clear() {
         committed.clear();
@@ -49,7 +50,9 @@ struct Recording {
 };
 
 void on_commit(void *user, const char *text) {
-    static_cast<Recording *>(user)->committed += text;
+    auto *r = static_cast<Recording *>(user);
+    r->committed += text;
+    ++r->commit_calls;
 }
 
 void on_preedit(void *user, const char *text, int cursor) {
@@ -136,6 +139,31 @@ TEST_F(IbusStateTest, ComposesAndDeliversTheWordAtTheBoundary) {
     EXPECT_EQ(rec_.committed, "안녕");
     EXPECT_EQ(rec_.preedit, "");
     EXPECT_EQ(rec_.cursor, 0);
+}
+
+TEST_F(IbusStateTest, DeclinedBackspaceAfterBoundaryDoesNotRedeliverWord) {
+    /* #515: space commits the buffered word once; a following declined
+     * clean-empty BackSpace is pass-through and must not call commit again. */
+    Type("dkssud");
+    ASSERT_EQ(rec_.preedit, "안녕");
+    rec_.Clear();
+    const int commitsBefore = rec_.commit_calls;
+    EXPECT_EQ(Key(' '), 0) << "space is a boundary owned by the client";
+    EXPECT_EQ(rec_.committed, "안녕");
+    EXPECT_EQ(rec_.commit_calls, commitsBefore + 1);
+    EXPECT_EQ(rec_.preedit, "");
+
+    rec_.Clear();
+    EXPECT_EQ(Key('\b'), 0) << "clean-empty BackSpace is declined";
+    EXPECT_TRUE(rec_.committed.empty()) << "a declined BackSpace must not re-deliver the word";
+    EXPECT_EQ(rec_.commit_calls, commitsBefore + 1)
+        << "a declined BackSpace must not emit a second commit";
+    rec_.Clear();
+    EXPECT_EQ(Key('\b'), 0) << "second declined BackSpace behaves the same";
+    EXPECT_TRUE(rec_.committed.empty());
+    EXPECT_EQ(rec_.commit_calls, commitsBefore + 1)
+        << "repeated BackSpace must not repeat the word";
+    EXPECT_EQ(rec_.preedit, "");
 }
 
 TEST_F(IbusStateTest, BackspaceEditsTheComposition) {

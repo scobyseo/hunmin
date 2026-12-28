@@ -320,7 +320,10 @@ When `base == 0x08` and `depth > 0`:
   boundary/reset/delete-all. This is only for evicted/allocation-failed
   history, not for a synthesized post-delivery baseline. If no layer-held
   word/preedit exists (for example only a delivered prefix remains), fallback
-  is not taken; the key declines/passes to the client.
+  is not taken; the key declines/passes to the client. Every non-committing
+  BackSpace path here and on the decline branch clears the layer's
+  `commit_out`/delivered slot (#515), so a frontend reading
+  `hunmin_buffered_preedit_delivered()` never sees a stale earlier word.
 - **Peek agreement:** `peek_key` must return `1` for a successful pop and for
   the fallback when it would consume layer-held text, and `0` for the
   empty-layer decline/pass (including only-delivered-prefix cases). It copies

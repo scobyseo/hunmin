@@ -1279,6 +1279,11 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
             /* A declined key IS the boundary: the engine finalises the syllable it
              * was holding, and the frontend passes the key to its client. */
             (void)boundary(l, true);
+        } else {
+            /* Defensive: a BackSpace that neither popped a snapshot nor edited
+             * a word commits nothing and must not expose an earlier delivery
+             * (history_lost fallback/decline, #515). */
+            set_commit(l, "");
         }
         free(pre_before);
     }
