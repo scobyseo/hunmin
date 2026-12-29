@@ -660,7 +660,7 @@ int main(void) {
         CHECK(row >= 0, "candidate 가나 in word mode");
         if (row >= 0) {
             CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1, "choose word");
-            CHECK(strcmp(fake.delivered, "가나") == 0, "word commit delivered %s", fake.delivered);
+            CHECK(strcmp(fake.delivered, "가나 ") == 0, "word commit delivered %s", fake.delivered);
             hunmin_suggestion_record latest, rec;
             uint64_t seq = scan_latest(&latest);
             hunmin_suggestion_record round[8];
@@ -720,7 +720,7 @@ int main(void) {
               "configured select key classified");
         reset_fake(&fake);
         CHECK(hunmin_candidate_frontend_handle_select_key(cf) == 1, "select key chooses");
-        CHECK(strcmp(fake.delivered, "가나") == 0, "select key commits row 0: %s", fake.delivered);
+        CHECK(strcmp(fake.delivered, "가나 ") == 0, "select key commits row 0: %s", fake.delivered);
         CHECK(hunmin_candidate_frontend_handle_select_key(cf) == 0, "second select is stale");
         ev.candidates_open = hunmin_candidate_frontend_candidates_open(cf);
         CHECK(hunmin_buffered_preedit_classify(l, &ev) != HUNMIN_KEY_CANDIDATE_SELECT,
@@ -758,7 +758,7 @@ int main(void) {
         reset_fake(&fake);
         CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
               "explicit digit binding handled");
-        CHECK(strcmp(fake.delivered, "가나") == 0, "digit binding delivered row 0: %s",
+        CHECK(strcmp(fake.delivered, "가나 ") == 0, "digit binding delivered row 0: %s",
               fake.delivered);
         /* Invalid list falls closed to default F1/F2 and returns 0. */
         CHECK(hunmin_candidate_frontend_set_select_keys(cf, "F1,F1,,,,,,") == 0,
@@ -843,7 +843,7 @@ int main(void) {
         if (row >= 0) {
             reset_fake(&fake);
             CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1, "choose suffix");
-            CHECK(strcmp(fake.delivered, "나") == 0, "only held suffix delivered: %s", fake.delivered);
+            CHECK(strcmp(fake.delivered, "나 ") == 0, "only held suffix delivered: %s", fake.delivered);
             CHECK(strcmp(hunmin_buffered_preedit_display(l), "") == 0, "preedit cleared");
         }
         /* empty suffix: candidate 가 equals delivered prefix */
@@ -862,7 +862,7 @@ int main(void) {
         if (row >= 0) {
             reset_fake(&fake);
             CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1, "choose empty suffix");
-            CHECK(fake.delivered[0] == 0, "empty suffix commits nothing");
+            CHECK(strcmp(fake.delivered, " ") == 0, "empty suffix commits one space: %s", fake.delivered);
             CHECK(strcmp(hunmin_buffered_preedit_display(l), "") == 0, "empty suffix clears preedit");
         }
         free_cf_layer(cf, l);
@@ -1438,7 +1438,7 @@ int main(void) {
         reset_fake(&fake);
         CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
               "F1 handled");
-        CHECK(strcmp(fake.delivered, "가나") == 0, "F1 delivered row 0: %s", fake.delivered);
+        CHECK(strcmp(fake.delivered, "가나 ") == 0, "F1 delivered row 0: %s", fake.delivered);
         CHECK(hunmin_buffered_preedit_take_judgement(l) == -1,
               "choose drained engine pending judgement");
         CHECK(fake.apply_calls == 0, "same-language selection does not switch");
@@ -1453,7 +1453,7 @@ int main(void) {
         reset_fake(&fake);
         CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
               "F2 handled");
-        CHECK(strcmp(fake.delivered, "가다") == 0, "F2 delivered row 1: %s", fake.delivered);
+        CHECK(strcmp(fake.delivered, "가다 ") == 0, "F2 delivered row 1: %s", fake.delivered);
 
         /* Explicit digit/Space binding: selects its rank only while open;
          * absent shown rank and closed list remain unclaimed. */
@@ -1470,7 +1470,7 @@ int main(void) {
         reset_fake(&fake);
         CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
               "explicit digit 1 handled");
-        CHECK(strcmp(fake.delivered, "가나") == 0, "digit 1 delivered row 0: %s", fake.delivered);
+        CHECK(strcmp(fake.delivered, "가나 ") == 0, "digit 1 delivered row 0: %s", fake.delivered);
         hunmin_candidate_frontend_reset_local(cf);
         hunmin_buffered_preedit_reset(l);
         type_keys(cf, l, &fake, "kf");
@@ -1481,7 +1481,7 @@ int main(void) {
         reset_fake(&fake);
         CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
               "explicit Space handled");
-        CHECK(strcmp(fake.delivered, "가다") == 0, "Space delivered row 1: %s", fake.delivered);
+        CHECK(strcmp(fake.delivered, "가다 ") == 0, "Space delivered row 1: %s", fake.delivered);
 
         hunmin_candidate_frontend_reset_local(cf);
         hunmin_buffered_preedit_reset(l);
@@ -1535,7 +1535,7 @@ int main(void) {
                 if (row >= 0) {
                     reset_fake(&fake);
                     CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1, "choose Korean");
-                    CHECK(strcmp(fake.delivered, "내") == 0, "delivered Korean: %s", fake.delivered);
+                    CHECK(strcmp(fake.delivered, "내 ") == 0, "delivered Korean: %s", fake.delivered);
                     CHECK(fake.apply_calls == 1 && fake.applied_language == HUNMIN_LANGUAGE_HANGUL,
                           "local pending judgement applied after kept settlement");
                     CHECK(hunmin_buffered_preedit_language(l) == HUNMIN_LANGUAGE_HANGUL,
@@ -1583,7 +1583,7 @@ int main(void) {
                 if (row >= 0) {
                     reset_fake(&fake);
                     CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1, "choose Latin");
-                    CHECK(strcmp(fake.delivered, "hello") == 0, "delivered Latin: %s", fake.delivered);
+                    CHECK(strcmp(fake.delivered, "hello ") == 0, "delivered Latin: %s", fake.delivered);
                     CHECK(fake.apply_calls == 1 && fake.applied_language == HUNMIN_LANGUAGE_LATIN,
                           "local pending judgement applied");
                     CHECK(hunmin_buffered_preedit_language(l) == HUNMIN_LANGUAGE_LATIN,
@@ -1714,7 +1714,7 @@ int main(void) {
                     reset_fake(&fake);
                     CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1,
                           "mixed row selectable");
-                    CHECK(strcmp(fake.delivered, "sample\uC740") == 0,
+                    CHECK(strcmp(fake.delivered, "sample\uC740 ") == 0,
                           "mixed commit delivered: %s", fake.delivered);
                     CHECK(fake.apply_calls == 0, "mixed selection performs no mode switch");
                     CHECK(hunmin_buffered_preedit_language(l) == HUNMIN_LANGUAGE_LATIN,
@@ -1747,7 +1747,7 @@ int main(void) {
                     reset_fake(&fake);
                     CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
                           "F1 selects mixed row");
-                    CHECK(strcmp(fake.delivered, "sample\uC740") == 0,
+                    CHECK(strcmp(fake.delivered, "sample\uC740 ") == 0,
                           "F1 delivered mixed text: %s", fake.delivered);
                     CHECK(fake.apply_calls == 0 && hunmin_buffered_preedit_language(l) ==
                               HUNMIN_LANGUAGE_LATIN,
@@ -1786,7 +1786,7 @@ int main(void) {
                     reset_fake(&fake);
                     CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
                           "configured F2 selects mixed row");
-                    CHECK(strcmp(fake.delivered, "sample\uC740") == 0,
+                    CHECK(strcmp(fake.delivered, "sample\uC740 ") == 0,
                           "configured F2 delivered mixed text: %s", fake.delivered);
                     CHECK(fake.apply_calls == 0, "configured selection no mode switch");
                 }
@@ -1809,7 +1809,7 @@ int main(void) {
                     reset_fake(&fake);
                     CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
                           "configured digit selects mixed row");
-                    CHECK(strcmp(fake.delivered, "sample\uC740") == 0,
+                    CHECK(strcmp(fake.delivered, "sample\uC740 ") == 0,
                           "configured digit delivered mixed text: %s", fake.delivered);
                     CHECK(fake.apply_calls == 0, "digit selection no mode switch");
                 }
@@ -1833,7 +1833,7 @@ int main(void) {
                     reset_fake(&fake);
                     CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
                           "delivered-prefix F1 selects mixed row");
-                    CHECK(strcmp(fake.delivered, "\uC740") == 0,
+                    CHECK(strcmp(fake.delivered, "\uC740 ") == 0,
                           "delivered-prefix mixed commit is suffix only: %s", fake.delivered);
                     CHECK(fake.apply_calls == 0, "delivered-prefix selection no mode switch");
                 }

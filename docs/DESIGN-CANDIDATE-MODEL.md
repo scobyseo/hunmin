@@ -84,7 +84,7 @@ proposals for the implementation task.
 | `double hunmin_buffered_preedit_candidate_score(const hunmin_buffered_preedit *l, int i)` | Score of candidate `i`; `NAN` for invalid index. |
 | `double hunmin_buffered_preedit_candidate_margin(const hunmin_buffered_preedit *l)` | Score difference top-1 minus runner-up over the full non-empty post-guard, pre-truncation live list: `+INFINITY` only when exactly one live candidate exists before `candidate_max` truncation, finite when two or more exist even if `candidate_max=1` returns one entry, `NAN` when empty/suppressed (corrected in §11.2). |
 | `const char *hunmin_buffered_preedit_candidate_model_version(const hunmin_buffered_preedit *l)` | Public model/rule version from `meta.json`, plus `/<personal schema version>` or `/none`; `""` when no data is loaded, never NULL. |
-| `int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out)` | Replace the eligible layer-held span with candidate `i`, clear composing/engine/pending-restore state and the candidate list, fill `out` (`consumed=1`, `commit` = replacement text, `preedit=""`) and set the layer's `delivered` string to `out.commit` (so JNI can read `hunmin_buffered_preedit_delivered` without a struct return). Returns 1; 0 for stale/out-of-range index or ineligible candidate, changing nothing. |
+| `int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out)` | Replace the eligible layer-held span with candidate `i`, clear composing/engine/pending-restore state and the candidate list, fill `out` (`consumed=1`, `commit` = replacement text followed by exactly one ASCII space, `preedit=""`) and set the layer's `delivered` string to `out.commit` (so JNI can read `hunmin_buffered_preedit_delivered` without a struct return). The trailing space is delivered text only (FE24 2026-12-27 amendment, #514): candidate identity/rank/FE25 full-word text stay unsuffixed; empty remainder commits one space. Returns 1; 0 for stale/out-of-range index or ineligible candidate, changing nothing (including no space). |
 | `void hunmin_buffered_preedit_candidate_context_clear(hunmin_buffered_preedit *l)` | Clear the in-memory previous-word ring (document/focus change, FE23). Also cleared by `reset`, layout/mode/language change, and `external_text`. |
 | `void hunmin_buffered_preedit_candidate_suspend(hunmin_buffered_preedit *l, int suspended)` | Engine-visible FE21 Hanja-session flag: `suspended != 0` immediately invalidates the cached FE24 list (count 0, generation advances), makes `refresh` return 0, and makes the classifier ignore the FE24 selection key; `0` re-enables FE24 refresh on the next call. Frontends call it when a Hanja suggestion/conversion session opens and closes. |
 | `void hunmin_buffered_preedit_candidate_set_personal_state(hunmin_buffered_preedit *l, const hunmin_candidate_personal_state *state)` | Optional #428 provider handle (§5); NULL detaches. State may be changed between refreshes; a failing/mismatched provider falls back to public-only for that refresh. |
@@ -175,7 +175,9 @@ focus/document change, layout/mode/language change or `external_text`.
 
 - **Word-unit commit (`HUNMIN_COMMIT_AT_BOUNDARY`) with no client-delivered text:**
   the layer holds the whole word; choosing candidate `i` replaces the whole word,
-  clears state, and returns the candidate as `out.commit` once (FE4).
+  clears state, and returns the candidate followed by exactly one ASCII space as
+  `out.commit` once (FE4; FE24 2026-12-27 amendment, #514). The space is delivered
+  text only, not part of the candidate identity or FE25 full-word text.
 - **Syllable-unit commit (`HUNMIN_COMMIT_PER_SYLLABLE`, FE5) and any word with a
   non-empty `client_prefix` (TSF interim `take_word`, `word_cap` flush):** earlier
   text is already in the client and cannot be reopened. Eligibility is at **complete
@@ -190,16 +192,18 @@ focus/document change, layout/mode/language change or `external_text`.
   `가나…` are found and filtered by the `가` syllable prefix; searching only the `나`
   remainder would find nothing matching `가`. When eligible, the candidate's
   remainder after `client_prefix` replaces only the layer-held span (from
-  `held_from_key` through the in-flight syllable) and is returned as `out.commit`; an
-  empty remainder is valid: `out.commit=""`, the in-flight preedit is cleared, and the
-  client keeps the delivered prefix. The layer stores the syllable boundary/key index
+  `held_from_key` through the in-flight syllable) and returned as `out.commit`
+  followed by exactly one ASCII space (FE24 2026-12-27 #514); an empty remainder is
+  valid: `out.commit=" "` (the single delivered space), the in-flight preedit is
+  cleared, and the client keeps the delivered prefix. The layer stores the syllable boundary/key index
   when each syllable is delivered so the filter needs no frontend buffer (FE3).
 - **TSF interim:** `take_word()` is still word-unit policy, but it moves finished
   syllables into the document; the layer records them in `client_prefix` and advances
   `held_from_key` for the replacement span, while `word_keys` remains the whole-word
   sequence. Refresh therefore searches the whole word (so `가` delivered + `나` held
   searches `가나` keys), filters candidates at the `가` syllable boundary, and
-  `choose` replaces only the layer-held remainder and never rewrites document text.
+  `choose` replaces only the layer-held remainder, appends the FE24 2026-12-27
+  delivery space, and never rewrites document text.
   If everything is delivered and the engine holds nothing, refresh returns 0.
 - **After Backspace / FE18 (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md` and the FE18 amendment):** if a Backspace deleted into the word, `keys_unreliable`
   is set; refresh abstains (0) rather than suggesting candidates for text not on screen.
@@ -1343,7 +1347,7 @@ remains.
 
 | item | resolution in this revision |
 |---|---|
-| B1 syllable-boundary filter | §2.4 defines `client_prefix` + `held_from_key`, complete-syllable eligibility (candidate begins with exact delivered syllable sequence; `가`/`각` rejected, `가`/`가나` remainder replaces held span, empty remainder clears preedit), mid-syllable prefix rejected, and explicit tests. |
+| B1 syllable-boundary filter | §2.4 defines `client_prefix` + `held_from_key`, complete-syllable eligibility (candidate begins with exact delivered syllable sequence; `가`/`각` rejected, `가`/`가나` remainder replaces held span, empty remainder delivers one ASCII space and clears preedit), mid-syllable prefix rejected, and explicit tests. |
 | B2 TSF interim | §2.4 tracks client-delivered text from `take_word()`, `word_cap` flush and syllable commits; search uses the whole-word `word_keys` sequence while `client_prefix` filters eligibility and `held_from_key` bounds the replacement span only; `choose` never rewrites document text; no-held-text returns empty list; tests added. |
 | B3 boundary-literal shapes | §3.3, §5 and §2.2 remove `boundary_literal` from live API/cause/tests; the digit/space grid edges stay evaluation-only data marked `live:false`; live recovery requires a maintainer/requirement ruling listed in §8. |
 | B4 M1 context, empty prefix, FE23 | §2.1 defines a bounded in-memory last-two-word ring updated on same-document boundary commits and cleared by reset, `candidate_context_clear`, layout/mode/language change, external text and focus/document change per FE23; §2.2 adds `candidate_context_clear`; §3.3/§7.3 make live empty-prefix suggests return 0 and keep empty-prefix evaluation offline only; context tests added. |
@@ -1521,7 +1525,7 @@ and treat `""` as an observed empty final word:
 | `process_key` on FE18 Backspace | after the key, copy the edited text; if the edit emptied the composing word, `""` is the observed final word and is passed explicitly (never a post-clear accessor read) |
 | TSF interim `take_word()` | no pre-capture needed for the whole word (prefix grows, accessor still returns whole word); copy before a following focus `reset` |
 | `word_cap` half-flush inside `process_key` | accessor after the key returns the whole word including the flushed half; copy at the boundary/claim that ends the word |
-| `candidate_choose` | selection outcome's final word is the chosen candidate (`candidate_text(i)` in commitment form); copy the typed word beforehand only if the same round can still be abandoned; `choose` clears word state |
+| `candidate_choose` | selection settles the chosen round `kept` through `select` plus explicit settle or `round_boundary(NULL)` (no final-word classification); the delivered `out.commit` appends one ASCII space (FE24 2026-12-27, #514) that is not part of the candidate/FE25 text; copy the typed word beforehand only if the same round can still be abandoned; `choose` clears word state |
 | `reset`, `external_text`, `toggle_language`, layout/mode change | copy before; after the call text accessors are `""`/0 |
 
 A pre-call **snapshot** in this table always means the caller-owned buffer filled by

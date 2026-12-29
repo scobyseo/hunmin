@@ -183,7 +183,9 @@ that clears layer state:
 - **Native syllable commit unit (FE5):** each finalised syllable arrives as `out.commit` and
   `InsertText` ends the composition with it; the layer records `client_prefix` and advances the held
   span. Refresh runs after delivery, searches whole-word `word_keys`, and the engine filters at
-  complete delivered syllables; `choose` returns only the remainder after `client_prefix`.
+  complete delivered syllables; `choose` returns only the remainder after `client_prefix` plus the
+  FE24 2026-12-27 one-ASCII-space delivery suffix (delivered text only; FE25 selection settlement
+  passes a NULL final word and never parses the delivered string).
 - **Interim:** `process_key` → `InsertText` for `out.commit` if any → `Consumed(pic)` posts
   `InterimWrite`. `InterimWrite` calls `TakeFinishedWord` (invalidating candidates via `take_word`),
   rewrites the in-flight span, then calls `TsfCore::OnDeliverySettled(nullptr)` (shell uses
@@ -240,10 +242,12 @@ Exact order and failure handling (stale `choose` must not mutate/settle an unrel
    timing; if `select` reports stale/nonzero (record overwritten/ingested), still deliver the chosen
    text the user asked for, log `record_stale_select`, and do **not** settle an unrelated seq; if
    `select` returns `0`, proceed with the outcome below.
-4. Deliver `out.commit` through
-   `Delivery::ApplyChosenCandidate(pic, text, &CandidateDeliveryResult)` with a three-state contract:
-   - **accepted-now** (native edit session succeeded): call `round_boundary` for the selected round
-     (kept with `sd` and `dt`).
+4. Deliver `out.commit` (which includes the FE24 2026-12-27 one-ASCII-space delivery suffix)
+   through `Delivery::ApplyChosenCandidate(pic, text, &CandidateDeliveryResult)` with a three-state
+   contract; the FE25 `round_boundary` call for the selected round passes a NULL final word (no
+   frontend parses or strips the delivery space):
+   - **accepted-now** (native edit session succeeded): call `round_boundary(NULL)` for the selected
+     round (kept with `sd` and `dt`, no `fh`).
    - **queued** (interim posted candidate drain): keep the selected round pending
      (selected-uncommitted, `sd` preserved); do not call `round_boundary`/kept yet. On
      `TsfCore::OnCandidateDrainResult(true, seq)` call `round_boundary`/kept at that drain boundary;
@@ -486,11 +490,12 @@ round whenever the composing word changes or the suggestion hides, even if no ne
   `candidate_choose` first; a stale `0` does not call `select` or settle anything. On success call
   `hunmin_suggestion_select(session, chosen_seq, sd_ms)` (sets `sd`, marks other shown members
   `not-chosen`), then deliver with the three-state `CandidateDeliveryResult`: accepted-now →
-  `round_boundary`/kept; queued (interim) → keep selected-uncommitted pending and settle kept only on
-  `OnCandidateDrainResult(true, seq)`, explicit `UNKNOWN` preserving `sd` on drain refusal or
-  focus-loss/Deactivate before drain; refused → explicit `hunmin_suggestion_settle(seq, UNKNOWN, dt, sd,
-  NULL)`. If `select` is stale/nonzero after a successful choose, deliver the user's chosen text,
-  log `record_stale_select`, and do not settle an unrelated seq.
+  `round_boundary(NULL)`/kept; queued (interim) → keep selected-uncommitted pending and settle kept
+  only on `OnCandidateDrainResult(true, seq)` via `round_boundary(NULL)`, explicit `UNKNOWN`
+  preserving `sd` on drain refusal or focus-loss/Deactivate before drain; refused → explicit
+  `hunmin_suggestion_settle(seq, UNKNOWN, dt, sd, NULL)`. If `select` is stale/nonzero after a
+  successful choose, deliver the user's chosen text, log `record_stale_select`, and do not settle an
+  unrelated seq.
 - **declined by typing on/boundary:** settle the pending round from the captured final typed word
   (`retyped` if changed, `dismissed` if unchanged) **before** delivering the word and before
   `ApplyJudgement`/auto-switch; typed word delivered once (FE4). At a boundary where auto-switch fires
@@ -631,13 +636,16 @@ the existing secure-field test. Cases:
 7. FE5 syllable commit, TSF interim and `word_cap`: final-word capture before boundary clear,
    `retyped` vs `dismissed`; `th`/`ew`/`ep` equal whole-word/key-count values from
    PREREQ-core-fe25-accessors with precomposed-once normal form and `th`/`fh` fixture vectors; choose
-   replaces only held span (multi-syllable or empty remainder), document prefix never rewritten;
+   replaces only held span (multi-syllable or empty remainder) and delivers the FE24 2026-12-27
+   trailing ASCII space, document prefix never rewritten;
    word_cap uses the same prefix filter; context ring retained after choose in native and interim.
 8. Delivery contract: three-state `accepted-now`/`queued`/`refused`; queued interim does **not**
    trigger `round_boundary`/kept until `OnCandidateDrainResult(true)`; focus loss/context
    switch/Deactivate cancel a queued interim candidate drain before it can write the old span;
    absent hwnd/span or failed native/interim drain → explicit settle `UNKNOWN` preserving `sd`, not
-   `kept`; native empty remainder ends composition empty without early-return `InsertText`.
+   `kept`; native empty remainder delivers the single trailing ASCII space (FE24 2026-12-27, #514)
+   without early-return `InsertText`; selected `kept` has `sd`/`dt` and no `fh`, other shown rows are
+   `not-chosen` with no `sd`/`fh`, and stale/failed choose commits nothing (no space).
 9. Mode/autoswitch ordering: at a word boundary with real autoswitch (`ApplyJudgement`), pending
    settles from captured final word (`dismissed`/`retyped`) before the switch, not `mode-switched`;
    a real `ToggleModeCore` press settles its captured word boundary outcome before switching, while

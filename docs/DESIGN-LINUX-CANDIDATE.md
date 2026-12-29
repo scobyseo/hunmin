@@ -263,7 +263,7 @@ settles a round before the key/event that determines its outcome:
 |---|---|
 | **Feed key (normal text and space)** | Space classifies as `HUNMIN_KEY_FEED` (`id=TEXT`, `base=0x20`), not `BOUNDARY_PASS`; handle it on this row: `process_key` may decline/deliver the word and the frontend passes the key if `used=false`. (1) keep/hide old window but do **not** settle yet; (2) feed key via existing engine path (`process_key`, judgement, commit delivery, `updateUI`); (3) observe new state: if language mode changed by judgement/toggle -> settle old round `mode-switched` (explicit settle per seq, no `fh`); else take the observed final word: delivered commit if the word ended (including space boundary), else engine `candidate_typed_word` (empty string if word is now empty); settle old round through `hunmin_suggestion_session_round_boundary(observed_final_word)` (writer compares stored `th`: same -> `dismissed`, changed -> `retyped` with `fh`); (4) if word ended/no composing word -> clear view, no refresh; else refresh/present new round (new `oid` written only after old round settled). |
 | **Backspace (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`)** | (1) feed through `process_key` (engine sets `keys_bad` / `keys_unreliable` and deletes); (2) observe resulting word: if FE18 emptied the whole composing word (word mode word+preedit empty; syllable mode preedit empty and `client_prefix` empty), observed final word is `""` and core fix §2.2 clears the whole layer word state (candidate `word_keys`/`keys_bad`/prefix, layer raw `l->keys`/`keylen`, `keys_unreliable`); (3) settle old round via round boundary with that observed word (`retyped` with empty-word `fh` if changed; `dismissed` if unchanged/declined Backspace); (4) refresh returns 0 because the word is empty or a partial edit is unreliable, so close view; a new word after delete-all has a reliable key log, suggests typo corrections, and yields a valid FE25 `ew` (core test). Partial Backspace keeps abstain-until-boundary. |
-| **Selection (tap/click/Enter/select key)** | call `candidate_choose` first; if 0 (stale) close/dismiss without committing (and reclassify for a key); if 1, `select(seq, sd)` + settle `kept` with `sd` and `dt` at this delivery/word boundary, deliver `out.commit` once (empty syllable remainder commits nothing but still clears preedit/list), update engine ring via choose, clear view. Never call boundary flush again. |
+| **Selection (tap/click/Enter/select key)** | call `candidate_choose` first; if 0 (stale) close/dismiss without committing (and reclassify for a key); if 1, `select(seq, sd)` + settle `kept` with `sd` and `dt` at this delivery/word boundary, deliver `out.commit` once, which now includes the FE24 2026-12-27 one-ASCII-space delivery suffix (empty syllable remainder commits that single space and still clears preedit/list), update engine ring via choose, clear view. Never call boundary flush again. |
 | **Escape / close / Hanja key** | settle open round with observed current word via round boundary (`dismissed` when unchanged, `retyped` if somehow changed), then close view; Hanja key continues §3.3. |
 | **Boundary/flush (`HUNMIN_KEY_BOUNDARY_PASS`: chord, unmapped)** | Space is FEED above, not this action. Capture observed current typed word (unchanged by boundary key), settle old round via round boundary (same `th` -> `dismissed`), close view, then existing flush commits the word once and the key passes to the client. |
 | **Language key/switch** | settle open round `mode-switched` (explicit per seq; `sd` preserved if ever selected; no `fh`), close view/clear helper round, then existing toggle; engine clears context ring on language change. |
@@ -278,7 +278,7 @@ Outcomes use `round_boundary(observed_word)` for observed dismissed/retyped beca
 
 Composing text remains the layer display; FE24 does not rewrite it. Word mode: choose replaces whole word
 and clears composition; syllable mode: engine `client_prefix` filter replaces only held span and returns
-the remaining suffix (possibly empty; empty suffix clears in-flight preedit without committing). After
+the remaining suffix plus the FE24 2026-12-27 one-ASCII-space delivery suffix (possibly just that space when the suffix is empty; empty suffix clears in-flight preedit and commits the space). After
 FE18 Backspace (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`) refresh returns 0 and view closes. `candidate_choose` returns 0 for stale index and changes
 nothing. Invalidation is engine-owned (process_key, boundary, reset, external, layout/mode, context clear,
 option, personal state); adapters never cache candidate text across a key and close/refresh on every
@@ -487,7 +487,7 @@ must fail closed.
   vector/validator/C/Kotlin/reader; guard-bit translation, feature rounding/saturation, `mv`/`lay`/`llay`
   invalid fail-closed vectors.
 - **New shared glue test (no frontend host, fixture, writer compiled unconditionally):** option mapping,
-  prepare/refresh, word vs syllable choose span, empty suffix clears preedit without commit, suspend and
+  prepare/refresh, word vs syllable choose span, empty suffix delivers one trailing ASCII space and clears preedit, suspend and
   Hanja clear, context clear focus/secure, field mapping, `on=N/rk` with multiple candidates, outcomes
   order (feed changes word -> `retyped` with new final word; boundary unchanged -> `dismissed`; Backspace
   changed -> `retyped` incl. empty word; language -> `mode-switched`; secure -> `unknown` preserving sd;
@@ -501,7 +501,7 @@ must fail closed.
   existing `candidateList` entry (multi candidate when max>1), tap/Enter commits once, stale choose no
   commit; F9 with FE24 open settles/suspends/opens Hanja and unsuspends on open failure; F9 close/reset
   does not leave suspended; Left/Right closes and declines (not accepted), Up/Down/Page stay open;
-  Escape/decline keeps text; word vs syllable span and empty suffix; FE18 Backspace closes and delete-all
+  Escape/decline keeps text; word vs syllable span and empty suffix delivering one trailing space; FE18 Backspace closes and delete-all
   then new word suggests; focus/reset clears context/prev word; secure open round -> unknown/no record;
   `CandidateEnabled=false` no window; no-data layout no window; two contexts settle the first open round on
   focus change before the second records (one process pending round); default-build presentation still

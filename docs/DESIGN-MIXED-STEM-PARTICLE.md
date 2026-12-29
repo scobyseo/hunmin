@@ -1174,15 +1174,16 @@ without a new ABI symbol:
 whole Latin composing word in word-unit/native delivery and `client_prefix` may
 hold delivered characters under TSF interim/partial delivery. The existing
 UTF-8 code-point prefix rule filters candidates that do not begin with the
-delivered prefix and, on choose, returns only the remainder after that prefix;
-it is applied unchanged to the mixed text (the mixed text starts with the Latin
-stem). The tests must pin both boundary cases:
+delivered prefix and, on choose, returns only the remainder after that prefix
+(plus the FE24 2026-12-27 one-ASCII-space delivery suffix, #514); it is applied
+unchanged to the mixed text (the mixed text starts with the Latin stem). The
+tests must pin both boundary cases:
 
 - delivered prefix `sample` (first six keys already in the client, remainder
   keys `jgs` still held): candidate `sample은` is eligible; choosing it returns
-  the suffix `은` (engine NFD; frontend precomposes to `은`) and commits only
-  that remainder, so the client's delivered `sample` survives unchanged and the
-  resulting text is `sample은`;
+  the suffix `은` (engine NFD; frontend precomposes to `은`) plus the trailing
+  ASCII space and commits only that remainder, so the client's delivered
+  `sample` survives unchanged and the resulting text is `sample은 `;
 - delivered prefix `samplej` (seven keys already delivered): candidate
   `sample은` does not start with `samplej`, so it is filtered out at refresh
   (not shown; `candidate_choose` returns 0 if selected from a stale list) and no
@@ -1190,7 +1191,7 @@ stem). The tests must pin both boundary cases:
   candidate is shown.
 
 Choosing a mixed candidate with no delivered prefix commits the whole
-`sample은` once. In all cases the candidate's `language` equals the active Latin
+`sample은` plus one ASCII space once. In all cases the candidate's `language` equals the active Latin
 layer, so `candidate_choose` clears state, adds nothing to the Korean context
 ring, sets no pending judgement, and the frontend's existing delivery/precompose
 path commits the text in the current mode (FE5/FE18/FE23 unchanged).

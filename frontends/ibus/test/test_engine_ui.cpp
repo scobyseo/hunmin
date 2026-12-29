@@ -1171,14 +1171,14 @@ TEST_F(IbusUiTest, Fe24SelectionKeysDefaultAndConfigured) {
     captured_.commits.clear();
     EXPECT_TRUE(Key(IBUS_KEY_F1));
     ASSERT_FALSE(captured_.commits.empty());
-    EXPECT_EQ(captured_.commits.back(), "가나");
+    EXPECT_EQ(captured_.commits.back(), "가나 ");
 
     hunmin_state_reset(state);
     Type("kf");
     captured_.commits.clear();
     EXPECT_TRUE(Key(IBUS_KEY_F2));
     ASSERT_FALSE(captured_.commits.empty());
-    EXPECT_EQ(captured_.commits.back(), "가다");
+    EXPECT_EQ(captured_.commits.back(), "가다 ");
 
     ASSERT_EQ(hunmin_state_set_candidate_select_keys(state, "U+0031,U+0020,,,,,,"), 1);
     hunmin_state_reset(state);
@@ -1186,14 +1186,14 @@ TEST_F(IbusUiTest, Fe24SelectionKeysDefaultAndConfigured) {
     captured_.commits.clear();
     EXPECT_TRUE(Key('1'));
     ASSERT_FALSE(captured_.commits.empty());
-    EXPECT_EQ(captured_.commits.back(), "가나");
+    EXPECT_EQ(captured_.commits.back(), "가나 ");
 
     hunmin_state_reset(state);
     Type("kf");
     captured_.commits.clear();
     EXPECT_TRUE(Key(IBUS_KEY_space));
     ASSERT_FALSE(captured_.commits.empty());
-    EXPECT_EQ(captured_.commits.back(), "가다");
+    EXPECT_EQ(captured_.commits.back(), "가다 ");
 
     /* Invalid list falls back to default F1/F2. */
     ASSERT_EQ(hunmin_state_set_candidate_select_keys(state, "F1,F1,,,,,,"), 0);
@@ -1203,7 +1203,7 @@ TEST_F(IbusUiTest, Fe24SelectionKeysDefaultAndConfigured) {
     captured_.commits.clear();
     EXPECT_TRUE(Key(IBUS_KEY_F1));
     ASSERT_FALSE(captured_.commits.empty());
-    EXPECT_EQ(captured_.commits.back(), "가나");
+    EXPECT_EQ(captured_.commits.back(), "가나 ");
     hunmin_state_reset(state);
 }
 
