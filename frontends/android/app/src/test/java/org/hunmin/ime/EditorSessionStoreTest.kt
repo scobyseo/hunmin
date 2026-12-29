@@ -1,0 +1,114 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
+ * Tier E1: the pure editor-session retention decisions for FE23 (2026-12-29
+ * amendment, issue #518). These are the same decisions the service uses when
+ * Android calls onStartInput(onFinishInput) around an app/window switch.
+ */
+package org.hunmin.ime
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class EditorSessionStoreTest {
+    private class Payload(val name: String)
+
+    private fun key(
+        pkg: String = "app",
+        field: Int = 1,
+        inputType: Int = 1,
+        imeOptions: Int = 0,
+    ) = EditorKey.of(pkg, field, inputType, imeOptions)
+
+    @Test
+    fun sameEditorRestartKeepsTheActiveSessionAndRetiresNothing() {
+        val store = EditorSessionStore<Payload>()
+        val first = store.startInput(key(), restarting = false) { Payload("A") }
+        assertEquals(StartInputAction.NEW_EDITOR, first.action)
+        val active = first.session
+        val restart = store.startInput(key(), restarting = true) { error("must not create") }
+        assertEquals(StartInputAction.KEEP_ACTIVE, restart.action)
+        assertSame(active, restart.session)
+        assertTrue(restart.retired.isEmpty())
+    }
+
+    @Test
+    fun finishThenReturnSameEditorRestoresTheSameSession() {
+        val store = EditorSessionStore<Payload>()
+        val created = ArrayList<Payload>()
+        val first = store.startInput(key()) { Payload("A").also { created.add(it) } }
+        assertEquals(StartInputAction.NEW_EDITOR, first.action)
+        val a = first.session
+        // A temporary app switch: onFinishInput parks A; B is another app.
+        assertTrue(store.finishInput().isEmpty())
+        assertEquals(1, store.retainedCount)
+        val bDecision = store.startInput(key(pkg = "other", field = 7)) {
+            Payload("B").also { created.add(it) }
+        }
+        assertEquals(StartInputAction.NEW_EDITOR, bDecision.action)
+        assertNotSame(a, bDecision.session)
+        assertEquals("A keeps its own object while B is active", 1, store.retainedCount)
+        // Returning to A restores the exact retained session, not a new one.
+        assertTrue(store.finishInput().isEmpty())
+        val back = store.startInput(key()) { error("must restore A, not create") }
+        assertEquals(StartInputAction.RESTORE_RETAINED, back.action)
+        assertSame(a, back.session)
+        assertEquals(2, created.size)
+    }
+
+    @Test
+    fun nonRestartingSameKeyReplacesAndRetiresTheOldActiveSession() {
+        val store = EditorSessionStore<Payload>()
+        val old = store.startInput(key()) { Payload("old") }.session
+        val fresh = store.startInput(key(), restarting = false) { Payload("fresh") }
+        assertEquals(StartInputAction.NEW_EDITOR, fresh.action)
+        assertNotSame(old, fresh.session)
+        assertEquals(listOf(old), fresh.retired)
+        // The retired old session is not also retained for a later restore.
+        assertEquals(0, store.retainedCount)
+    }
+
+    @Test
+    fun boundedRetentionEvictsOldestSessionsExactlyOnce() {
+        val store = EditorSessionStore<Payload>(maxRetained = 2)
+        fun start(name: String): StartInputDecision<Payload> =
+            store.startInput(key(pkg = name)) { Payload(name) }
+        val a = start("A").session
+        store.finishInput()
+        val b = start("B").session
+        store.finishInput()
+        val c = start("C")
+        assertEquals(StartInputAction.NEW_EDITOR, c.action)
+        assertTrue(c.retired.isEmpty())
+        assertEquals(2, store.retainedCount) // A and B, C active
+        // Park C: retained A, B, C exceeds 2, so the oldest (A) is retired.
+        assertEquals(listOf(a), store.finishInput())
+        assertEquals(2, store.retainedCount)
+        val d = start("D")
+        assertTrue(d.retired.isEmpty())
+        assertEquals(2, store.retainedCount) // B and C; D active
+        // closeAll returns the remaining live/retained sessions once.
+        val all = store.closeAll()
+        assertEquals(3, all.size) // B, C, D
+        assertEquals(3, all.toSet().size)
+        assertFalse(all.contains(a))
+        assertTrue(all.contains(b))
+        assertTrue(all.contains(d.session))
+        assertTrue(store.closeAll().isEmpty())
+    }
+
+    @Test
+    fun editorKeyUsesAllEditorInfoIdentityFields() {
+        val a = key(pkg = "app", field = 1, inputType = 1, imeOptions = 0)
+        assertNotSame(a, key(pkg = "app", field = 2, inputType = 1, imeOptions = 0))
+        assertNotSame(a, key(pkg = "app", field = 1, inputType = 2, imeOptions = 0))
+        assertNotSame(a, key(pkg = "app", field = 1, inputType = 1, imeOptions = 1))
+        assertNotSame(a, key(pkg = "other", field = 1, inputType = 1, imeOptions = 0))
+        assertEquals(a, key(pkg = "app", field = 1, inputType = 1, imeOptions = 0))
+        assertEquals(EditorKey.of(null, 0, 0, 0), EditorKey.of("", 0, 0, 0))
+    }
+}

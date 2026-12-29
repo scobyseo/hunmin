@@ -185,6 +185,36 @@ class CandidateLifecycleTest {
     }
 
     @Test
+    fun editorSnapshotSurvivesParkAndRestoreAndFreshEditorResetsOnlyEditorState() {
+        val lc = ready()
+        lc.show(shown)
+        val h = handle(11uL)
+        lc.setHandle(h)
+        lc.setSecure(false)
+        lc.suspendForHanja()
+        val saved = lc.snapshotEditor()
+
+        // Another editor's fresh state must not inherit the parked editor.
+        lc.resetEditorState(secure = true)
+        assertEquals(CandidateState.READY, lc.state) // prepare state is service-wide
+        assertTrue(lc.secure)
+        assertFalse(lc.hanjaSuspended)
+        assertTrue(lc.shown.isEmpty())
+        assertNull(lc.pendingHandle)
+
+        // Returning to the original editor restores its candidate state.
+        lc.restoreEditor(saved)
+        assertEquals(false, lc.secure)
+        assertTrue(lc.hanjaSuspended)
+        assertEquals(shown, lc.shown)
+        assertSame(h, lc.pendingHandle)
+        assertEquals(CandidateState.READY, lc.state)
+        assertFalse("restored Hanja suspension gates refresh", lc.canRefresh(true))
+        lc.resumeAfterHanja()
+        assertTrue(lc.canRefresh(true))
+    }
+
+    @Test
     fun closeJoinsAnInFlightPrepareBeforeCtxCanBeFreed() {
         val exec = CandidatePrepareExecutor()
         val started = CountDownLatch(1)

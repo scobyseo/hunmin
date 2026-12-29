@@ -242,6 +242,10 @@ class HunminAdapter(
     }
     private val mixedLock = Any()
     @Volatile private var mixedClosed: Boolean = false
+    private var closed: Boolean = false
+    /** True after [close]; tier E1 uses this to prove a replaced layer was
+     *  closed exactly once. */
+    internal val isClosed: Boolean get() = closed
     private var mixedJobSeq: Long = 0L
     private var mixedLatestReq: Long = 0L
     private var mixedCurrentJob: Long = 0L
@@ -1233,6 +1237,15 @@ class HunminAdapter(
         }
     }
 
+    /** Park this layer while another editor is active (FE23): stop its
+     *  deferred mixed work from reaching the owner with stale callbacks but
+     *  keep the layer, its snapshot stack and candidate data alive for the
+     *  editor's return. The service reattaches [mixedHost] on restore. */
+    fun parkMixedWork() {
+        mixedHost = null
+        invalidateMixed()
+    }
+
     /** Test helper retained for compatibility; production uses the owner
      *  Handler callback [drainMixedOnOwner] / [mixedNotify]. */
     internal fun awaitMixedReady(maxMs: Long = 500L): Boolean {
@@ -1498,6 +1511,8 @@ class HunminAdapter(
     }
 
     override fun close() {
+        if (closed) return
+        closed = true
         mixedHost = null
         val latest: Long
         val ready: Long
