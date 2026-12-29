@@ -31,7 +31,10 @@ Two files in the app's `files/`:
 `ui: press` is what makes a **press that produced nothing** visible (KP25): the
 line is written AFTER the outcome is known, so it carries `outcome` (`engine` /
 `forwarded` / `none` / `ui`), the point inside the keycap (`x`/`y`/`w`/`h`) and
-the engine's own `consumed`/`commit`/`preedit`. A press needs no pairing and
+the engine's own `consumed`/`commit`/`preedit`. On a `forwarded` press too,
+`commit` is what that press actually delivered (empty for a clean declined
+BackSpace) and `preedit` is the remaining display, so a stale re-commit like
+#515 shows up in `ui.trace` instead of being hidden. A press needs no pairing and
 nothing about it has to be guessed — which is what makes a press with no engine
 answer countable (`outcome: none`) instead of unattributable. That gap was
 measured on the first real session (107 of 1,142 presses, 9.4 %, 2026-12-04,

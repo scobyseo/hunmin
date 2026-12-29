@@ -760,6 +760,29 @@ void scheduleEvent(Instance *instance) {
             << "a password field must receive the key itself";
         FCITX_ASSERT(otherPanelOf(pic).empty()) << "a password field composed text";
 
+        // --- #515: a declined clean-empty BackSpace after a space boundary
+        // must not call commitString again. TestFrontend asserts on every
+        // commitString and its expectation queue is empty after the space, so
+        // a stale re-delivery aborts here.
+        {
+            auto bsUuid = tf->call<ITestFrontend::createInputContext>("bs515app");
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(bsUuid, Key("Control+space"), false));
+            auto *bsIc = instance->inputContextManager().findByUUID(bsUuid);
+            FCITX_ASSERT(bsIc);
+            FCITX_ASSERT(instance->inputMethod(bsIc) == "hunmin");
+            tap(bsUuid, Key("k"));
+            tap(bsUuid, Key("f"));
+            FCITX_ASSERT(panelOf(bsIc).toString() == "\uac00");
+            tf->call<ITestFrontend::pushCommitExpectation>("\uac00");
+            tap(bsUuid, Key("space"));
+            FCITX_ASSERT(panelOf(bsIc).toString().empty());
+            FCITX_ASSERT(!tf->call<ITestFrontend::sendKeyEvent>(bsUuid, Key("BackSpace"), false))
+                << "declined clean-empty BackSpace belongs to the client";
+            FCITX_ASSERT(!tf->call<ITestFrontend::sendKeyEvent>(bsUuid, Key("BackSpace"), false))
+                << "repeated declined BackSpace belongs to the client";
+            FCITX_ASSERT(panelOf(bsIc).toString().empty());
+        }
+
         // --- FE24 candidate model on the one existing candidate surface (#462).
         {
             auto *hunmin = instance->addonManager().addon("hunmin");

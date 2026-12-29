@@ -570,6 +570,52 @@ TEST_F(SuggestionTest, ChooseDeliversCorrectedWordAndSettlesKept) {
     Teardown();
 }
 
+/* #515: a space boundary commits the buffered word once. A following declined
+ * clean-empty BackSpace is pass-through and must not write/repeat the word in
+ * the native/word-unit path (default) or the legacy interim path. */
+TEST_F(SuggestionTest, DeclinedBackspaceAfterBoundaryDoesNotRepeatWord) {
+    BeginSug("sin3-p2-basic");
+    ASSERT_FALSE(interim_) << "native word-unit delivery is the default";
+    TypeSug("kf");
+    ASSERT_TRUE(ctx->compositionActive);
+    const int endsBefore = ctx->compositionEnds;
+    Press(VK_SPACE);
+    EXPECT_EQ(ctx->compositionEnds, endsBefore + 1) << "space commits the word once";
+    EXPECT_FALSE(ctx->compositionActive);
+    const std::wstring docAfterCommit = ctx->doc;
+    const int endsAfterCommit = ctx->compositionEnds;
+    const size_t insertsAfterCommit = ctx->insertions.size();
+    BOOL eat = TRUE;
+    Press(VK_BACK, &eat);
+    EXPECT_FALSE(eat) << "declined clean-empty BackSpace passes to the client";
+    EXPECT_EQ(ctx->compositionEnds, endsAfterCommit) << "no second commit/composition end";
+    EXPECT_EQ(ctx->insertions.size(), insertsAfterCommit) << "no extra insert";
+    EXPECT_EQ(ctx->doc, docAfterCommit) << "no repeated word written";
+    eat = TRUE;
+    Press(VK_BACK, &eat);
+    EXPECT_FALSE(eat);
+    EXPECT_EQ(ctx->compositionEnds, endsAfterCommit);
+    EXPECT_EQ(ctx->insertions.size(), insertsAfterCommit);
+    EXPECT_EQ(ctx->doc, docAfterCommit);
+    Teardown();
+
+    BeginSug("sin3-p2-basic", true);
+    TypeSug("kf");
+    Press(VK_SPACE);
+    const std::wstring docAfterDrain = ctrl_.doc();
+    const size_t writesAfterDrain = ctrl_.writeCount();
+    eat = TRUE;
+    Press(VK_BACK, &eat);
+    EXPECT_FALSE(eat) << "interim declined BackSpace passes to the client";
+    EXPECT_EQ(ctrl_.doc(), docAfterDrain) << "interim BackSpace must not repeat the word";
+    EXPECT_EQ(ctrl_.writeCount(), writesAfterDrain);
+    Press(VK_BACK, &eat);
+    EXPECT_FALSE(eat);
+    EXPECT_EQ(ctrl_.doc(), docAfterDrain);
+    EXPECT_EQ(ctrl_.writeCount(), writesAfterDrain);
+    Teardown();
+}
+
 /* 3. Selection keys: default F1/F2 for displayed ranks 0/1; Space/Enter/
  * arrows and digits are unclaimed by default (no digit/Space stealing). */
 TEST_F(SuggestionTest, DefaultSelectKeyLeavesPassageKeysUnclaimed) {

@@ -647,6 +647,31 @@ class HunminAdapterTest {
     }
 
     @Test
+    fun `declined backspace after a space does not re-deliver the previous word`() {
+        // #515: the space boundary commits the buffered word; a following
+        // declined BackSpace must not read that stale delivered word again
+        // before the service forwards the delete to the client.
+        val ic = RecordingInputConnection()
+        val engine = HunminAdapter(ctx, "dubeolsik")
+        for (k in "dkssud") engine.typeChar(k, ic)
+        assertFalse("space is declined by the engine",
+            engine.onKey(62 /* KEYCODE_SPACE */, 0, ic))
+        assertEquals("word delivered at the space boundary", "안녕", ic.text())
+        val afterSpace = ic.commits.size
+        assertFalse("clean-empty BackSpace is declined",
+            engine.onKey(67 /* KEYCODE_DEL */, 0, ic))
+        assertEquals("a declined BackSpace must not call commitText again",
+            afterSpace, ic.commits.size)
+        assertEquals("a declined BackSpace delivers nothing", "", engine.lastDelivered())
+
+        assertFalse("second declined BackSpace is declined too",
+            engine.onKey(67 /* KEYCODE_DEL */, 0, ic))
+        assertEquals("repeated BackSpace must not repeat the word",
+            afterSpace, ic.commits.size)
+        engine.close()
+    }
+
+    @Test
     fun `backspace on an empty buffer is a no-op`() {
         // Backspace when there is nothing to edit must not insert a character,
         // must not commit, and must not leave the composing region stuck.

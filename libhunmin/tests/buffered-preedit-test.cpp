@@ -1065,6 +1065,97 @@ TEST_F(LayerTest, SnapshotSyllableDeliveryCheckpointPopsNewCompositionOnly) {
     hunmin_key_result pass{};
     EXPECT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &pass), 0);
     EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_typed_word(l)), "\u1100\u1161");
+    EXPECT_STREQ(hunmin_buffered_preedit_delivered(l), "");
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(LayerTest, DeclinedCleanEmptyBackSpaceClearsStaleDeliveredCommit) {
+    /* #515: after a boundary commit_word, the layer's delivered slot holds the
+     * committed word. A declined clean-empty BackSpace (nothing composing,
+     * history clean) must report no commit and clear that slot, so an adapter
+     * cannot re-deliver the previous word before forwarding the delete. */
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    hunmin_key_result out{};
+    for (const char *k = "dkssud"; *k; k++)
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)(*k), 0, &out), 1);
+    const std::string committed = hunmin_buffered_preedit_commit_word(l);
+    ASSERT_FALSE(committed.empty());
+    ASSERT_EQ(std::string(hunmin_buffered_preedit_delivered(l)), committed);
+
+    hunmin_key_result bs{};
+    EXPECT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &bs), 0);
+    EXPECT_STREQ(bs.commit, "");
+    EXPECT_STREQ(bs.preedit, "");
+    EXPECT_STREQ(hunmin_buffered_preedit_delivered(l), "")
+        << "declined BackSpace must clear the layer's delivered slot";
+
+    /* A second declined BackSpace behaves the same. */
+    hunmin_key_result bs2{};
+    EXPECT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &bs2), 0);
+    EXPECT_STREQ(bs2.commit, "");
+    EXPECT_STREQ(hunmin_buffered_preedit_delivered(l), "");
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(LayerTest, HistoryLostFallbackClearsDeliveredCommit) {
+    /* #515: after eviction (history_lost) and popping to depth 0, the next
+     * BackSpace is the fail-closed fallback; it commits nothing and the
+     * delivered slot must not keep an earlier commit visible. */
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    hunmin_key_result out{};
+    for (const char *k = "rk"; *k; k++)
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)(*k), 0, &out), 1);
+    const std::string committed = hunmin_buffered_preedit_commit_word(l);
+    ASSERT_FALSE(committed.empty());
+    ASSERT_EQ(std::string(hunmin_buffered_preedit_delivered(l)), committed);
+
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "word_cap", 0));
+    for (int i = 0; i < 600; i++)
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)'r', 0, &out), 1);
+    for (int i = 0; i < 512; i++) {
+        hunmin_key_result bs{};
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &bs), 1);
+        EXPECT_STREQ(bs.commit, "");
+        EXPECT_STREQ(hunmin_buffered_preedit_delivered(l), "");
+    }
+    /* Depth 0 with history_lost and layer-held text: unrecoverable fallback. */
+    ASSERT_GT(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_peek_key(l, 0x08, 0), 1);
+    hunmin_key_result fb{};
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &fb), 1);
+    EXPECT_STREQ(fb.commit, "");
+    EXPECT_STREQ(hunmin_buffered_preedit_delivered(l), "")
+        << "history-lost fallback must not report a stale commit";
+    hunmin_key_result fb2{};
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &fb2), 1);
+    EXPECT_STREQ(fb2.commit, "");
+    EXPECT_STREQ(hunmin_buffered_preedit_delivered(l), "");
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(LayerTest, SnapshotPopStillClearsDeliveredCommit) {
+    /* #509 preserved: a non-empty composition BackSpace pops one key snapshot,
+     * reports no commit, and leaves the delivered slot empty. */
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)'r', 0, &out), 1);
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)'k', 0, &out), 1);
+    const std::string committed = hunmin_buffered_preedit_commit_word(l);
+    ASSERT_FALSE(committed.empty());
+    ASSERT_STREQ(hunmin_buffered_preedit_delivered(l), committed.c_str());
+
+    /* New composition, then one consuming key and BackSpace pops its snapshot. */
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)'n', 0, &out), 1);
+    ASSERT_TRUE(out.preedit && out.preedit[0]);
+    ASSERT_STREQ(hunmin_buffered_preedit_delivered(l), "");
+    hunmin_key_result bs{};
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &bs), 1);
+    EXPECT_STREQ(bs.commit, "");
+    EXPECT_STREQ(bs.preedit, "");
+    EXPECT_STREQ(hunmin_buffered_preedit_delivered(l), "");
     hunmin_buffered_preedit_free(l);
 }
 

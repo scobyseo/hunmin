@@ -345,9 +345,11 @@ HUNMIN_EXPORT const char *hunmin_buffered_preedit_commit_word(hunmin_buffered_pr
 HUNMIN_EXPORT const char *hunmin_buffered_preedit_display(hunmin_buffered_preedit *l);
 
 /* The text the LAST hunmin_buffered_preedit_* call delivered for the client,
- * "" when nothing. It is the out.commit field of that call, kept readable so a
- * binding that cannot return a struct through its own ABI (JNI: the Android
- * adapter) reads the same answer a C frontend gets. */
+ * "" when nothing (a declined/non-committing key or a failed/stale candidate
+ * choose clears it so an earlier delivery cannot be replayed; #515). It is the
+ * out.commit field of that call, kept readable so a binding that cannot return
+ * a struct through its own ABI (JNI: the Android adapter) reads the same answer
+ * a C frontend gets. */
 HUNMIN_EXPORT const char *hunmin_buffered_preedit_delivered(const hunmin_buffered_preedit *l);
 HUNMIN_EXPORT void hunmin_buffered_preedit_reset(hunmin_buffered_preedit *l);
 
@@ -869,10 +871,12 @@ HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_model_version(const 
  * differs from the active layer language, none when the same; clears any prior
  * pending judgement at entry (so a failed/stale choose cannot leave one).
  * Returns 1; 0 for stale/out-of-range index or ineligible candidate, changing
- * no text/list. */
+ * no text/list and clearing the delivered slot so an earlier commit cannot be
+ * replayed (#515). */
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out);
-/* Versioned selection (append-only): same entry-clear contract as choose and
- * rejects a stale/display-epoch mismatch before changing any text/list. */
+/* Versioned selection (append-only): same entry-clear contract as choose
+ * (including clearing delivered on failure) and rejects a stale/display-epoch
+ * mismatch before changing any text/list. */
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_choose_at(hunmin_buffered_preedit *l, int i, uint64_t expected_list_generation, hunmin_key_result *out);
 
 /* Clear the in-memory previous-word ring (document/focus change, FE23). */

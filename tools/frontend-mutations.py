@@ -38,7 +38,7 @@ ENGINE = REPO / ENGINE_REL
 CHECKER_REL = pathlib.Path("tools/check-frontend-invariants.py")
 CHECKER = REPO / CHECKER_REL
 
-# (id, old, new, checker_rejects, d1_rejects)
+# (id, old, new, checker_rejects, d1_rejects, d2_rejects)
 MUTATIONS: list[tuple[str, str, str, bool, bool, bool]] = [
     (
         "I1-commit-flush-both",
@@ -93,7 +93,7 @@ MUTATIONS: list[tuple[str, str, str, bool, bool, bool]] = [
         "        keyEvent.filterAndAccept();",
         True,
         True,  # D1: a declined key would be swallowed instead of reaching the client
-        False,
+        True,  # D2: #515 declined clean-empty BackSpace must reach the client, not be accepted
     ),
     # Tier D2 (InputPanel presentation) -- these were found by planting them
     # while writing testhunminui; all four compile and pass D1, so without the

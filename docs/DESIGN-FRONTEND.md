@@ -328,6 +328,9 @@ would otherwise have been a stale assertion:
 returns, and shows `layerDisplay`. The commit unit comes from the
 `commit_behavior` preference (`word` | `syllable`, default `word`), read by the
 service at session start, so a change takes effect on the next input session.
+A declined BackSpace is pass-through rather than a boundary (`FE18`), so the
+adapter does not insert `layerDelivered()` on that path; the shared layer also
+clears the delivered slot there (#515, `docs/DESIGN-BACKSPACE-SNAPSHOT.md` §4.2).
 
 JNI cannot return a struct, so a key's answer is three reads of layer state:
 `layerKey` -> `layerDelivered` -> `layerDisplay`. External text (voice) goes

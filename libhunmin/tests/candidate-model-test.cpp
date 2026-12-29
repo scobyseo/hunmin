@@ -1088,6 +1088,48 @@ TEST_F(CandidateTest, WordModeChooseDeliversWholeWordOnceAndClearsState) {
     hunmin_buffered_preedit_free(l);
 }
 
+TEST_F(CandidateTest, StaleAndFailedChooseClearDeliveredAfterCommit) {
+    /* #515: a successful choose leaves its commit in the layer's delivered
+     * slot. A following stale/failed choose returns 0 and commits nothing, so
+     * delivered must not keep exposing the earlier candidate/key text. */
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    ASSERT_NE(l, nullptr);
+    type(l, keys_of("rk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int gi = find_text(l, "가나");
+    ASSERT_NE(gi, -1);
+    uint64_t gen = hunmin_buffered_preedit_candidate_list_generation(l);
+    ASSERT_NE(gen, 0u);
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, gi, &out), 1);
+    ASSERT_TRUE(out.commit && *out.commit);
+    ASSERT_STREQ(hunmin_buffered_preedit_delivered(l), out.commit);
+
+    out = hunmin_key_result{};
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_choose_at(l, 0, gen, &out), 0)
+        << "stale generation after the real commit is rejected";
+    EXPECT_EQ(out.consumed, 0);
+    EXPECT_STREQ(out.commit, "");
+    EXPECT_STREQ(hunmin_buffered_preedit_delivered(l), "")
+        << "stale choose_at must not leak an earlier candidate commit";
+    hunmin_buffered_preedit_free(l);
+
+    /* A failed choose after a real boundary commit likewise clears delivered. */
+    l = make_layer("dubeolsik", 1);
+    ASSERT_NE(l, nullptr);
+    type(l, keys_of("rk"));
+    const std::string committed = hunmin_buffered_preedit_commit_word(l);
+    ASSERT_FALSE(committed.empty());
+    ASSERT_STREQ(hunmin_buffered_preedit_delivered(l), committed.c_str());
+    out = hunmin_key_result{};
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_choose(l, 0, &out), 0);
+    EXPECT_EQ(out.consumed, 0);
+    EXPECT_STREQ(out.commit, "");
+    EXPECT_STREQ(hunmin_buffered_preedit_delivered(l), "")
+        << "failed choose must not leak the preceding boundary commit";
+    hunmin_buffered_preedit_free(l);
+}
+
 TEST_F(CandidateTest, SyllableModeReplacesOnlyLayerHeldSpan) {
     hunmin_buffered_preedit *l = make_layer("dubeolsik", 1, HUNMIN_COMMIT_PER_SYLLABLE);
     std::string committed;

@@ -189,6 +189,35 @@ class UiTraceRecorderTest {
     }
 
     @Test
+    fun aForwardedPressCarriesItsActualDeliveredTextAndPreedit() {
+        /* #515: a forwarded press record must carry what THAT key actually
+         * delivered in `commit` and the remaining display in `preedit` -- not
+         * preedit in the commit slot, which hid a stale re-commit from ui.trace. */
+        val f = File.createTempFile("ui-trace-forwarded", ".jsonl")
+        try {
+            UiTraceRecorder.enable(f, "515")
+            val committed = HunminInputMethodService.forwardedTouchOutcome("나나", "")
+            val clean = HunminInputMethodService.forwardedTouchOutcome("", "")
+            UiTraceRecorder.press("TEXT", "backspace", "FUNCTION", 1f, 2f, 10, 20,
+                committed.outcome, committed.consumed, committed.commit, committed.preedit)
+            UiTraceRecorder.press("TEXT", "backspace", "FUNCTION", 1f, 2f, 10, 20,
+                clean.outcome, clean.consumed, clean.commit, clean.preedit)
+            UiTraceRecorder.disable()
+            val presses = f.readLines().filter { it.isNotBlank() }
+                .map { JSONObject(it) }.filter { it.optString("ui") == "press" }
+            assertEquals(2, presses.size)
+            assertEquals("forwarded", presses[0].getString("outcome"))
+            assertFalse(presses[0].getBoolean("consumed"))
+            assertEquals("a stale re-commit is visible as commit", "나나", presses[0].getString("commit"))
+            assertEquals("preedit is the display, not the commit", "", presses[0].getString("preedit"))
+            assertEquals("clean forwarded BackSpace has empty commit", "", presses[1].getString("commit"))
+        } finally {
+            UiTraceRecorder.disable()
+            f.delete()
+        }
+    }
+
+    @Test
     fun aPressThatReachedNothingSaysSo() {
         // The `none` outcome is the whole point of KP27: a press the adapter
         // never saw is a finding, not an absence (the 107 presses, 9.4 %).

@@ -7009,6 +7009,9 @@ int hunmin_buffered_preedit_candidate_choose_at(hunmin_buffered_preedit *l, int 
     if (out) { out->consumed = 0; out->commit = ""; out->preedit = ""; }
     if (!l) return 0;
     l->judged = -1; /* §3.3/M6 entry-clear even on stale/version failure */
+    /* A failed/stale choose commits nothing; clear the layer's delivered slot
+     * too so an earlier key/candidate commit cannot be replayed (#515). */
+    hm_layer_set_commit(l, "");
     if (!l->ic || !l->cand) return 0;
     uint64_t gen = hunmin_buffered_preedit_candidate_list_generation(l);
     if (gen == 0 || gen != expected_list_generation) return 0;
@@ -7023,6 +7026,9 @@ int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, 
     /* Any prior pending judgement is cleared at entry so a failed/stale choose
      * cannot leave a stale language toggle for the next key (§3.3). */
     l->judged = -1;
+    /* A failed/stale choose commits nothing; clear the layer's delivered slot
+     * too so an earlier key/candidate commit cannot be replayed (#515). */
+    hm_layer_set_commit(l, "");
     if (!l->ic || !l->cand) return 0;
     int cand_lang = accessor_ok(l, i) ? l->cand->entries[i].language : LANG_HANGUL;
     char *rem = NULL, *full = NULL;

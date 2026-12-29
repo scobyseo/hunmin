@@ -258,8 +258,8 @@ When `base == 0x08` and `depth > 0`:
    Rebuild engine preedit from restored `b`; do not replay keys.
 2. Invalidate cached candidate entries and bump generation so stale choose/
    selection fails; do not set candidate `keys_bad` or `keys_unreliable`.
-3. Set `out.commit = ""`, mark consumed, and render the restored display using
-   **`advance = false`** (`build_preedit_adv(l, false)` / `judged_display(...,
+3. Set `out.commit = ""`, clear the layer's delivered/commit slot, mark
+   consumed, and render the restored display using **`advance = false`** (`build_preedit_adv(l, false)` / `judged_display(...,
    false)`), so the BackSpace does not advance `judge_run`/`judge_shown` or the
    verdict and the shown reading equals the pre-key state. A `judge_hold > 0`
    regression test must show the same held display before/after the pop.
@@ -301,6 +301,17 @@ When `base == 0x08` and `depth > 0`:
 - **Boundary/declined key** (space, Enter, symbol split, unmapped key, chord,
   `commit_word`, boundary commit) ends the word and clears the stack; a
   BackSpace afterwards never restores across the boundary.
+- **Clean-empty BackSpace decline (#515):** a declined BackSpace at clean depth
+  0 is pass-through, not a boundary, and it must report no commit: the early
+  return clears the layer's `commit_out`/delivered slot as well as
+  `out.commit` (before #515 it cleared only `out.commit`, so an adapter reading
+  `hunmin_buffered_preedit_delivered()` saw the previous boundary's word and
+  re-inserted it before forwarding the delete). The Android adapter also skips
+  `layerDelivered()` on a declined BackSpace as a defensive guard; other
+  declined keys are boundaries and still deliver their boundary word. The
+  `ui: press` record for a forwarded touch key carries this key's actual
+  delivered text in `commit` and the remaining display in `preedit` (not
+  preedit in the commit slot), so a stale re-commit is visible in `ui.trace`.
 - **Unrecoverable fallback** (stack empty, layer-level `history_lost == true`,
   and layer-held word/preedit exists): retain the existing engine/layer
   deletion behavior (`backspace_deletes_word`/engine edit), set candidate
@@ -309,7 +320,10 @@ When `base == 0x08` and `depth > 0`:
   boundary/reset/delete-all. This is only for evicted/allocation-failed
   history, not for a synthesized post-delivery baseline. If no layer-held
   word/preedit exists (for example only a delivered prefix remains), fallback
-  is not taken; the key declines/passes to the client.
+  is not taken; the key declines/passes to the client. Every non-committing
+  BackSpace path here and on the decline branch clears the layer's
+  `commit_out`/delivered slot (#515), so a frontend reading
+  `hunmin_buffered_preedit_delivered()` never sees a stale earlier word.
 - **Peek agreement:** `peek_key` must return `1` for a successful pop and for
   the fallback when it would consume layer-held text, and `0` for the
   empty-layer decline/pass (including only-delivered-prefix cases). It copies

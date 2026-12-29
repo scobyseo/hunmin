@@ -84,7 +84,7 @@ proposals for the implementation task.
 | `double hunmin_buffered_preedit_candidate_score(const hunmin_buffered_preedit *l, int i)` | Score of candidate `i`; `NAN` for invalid index. |
 | `double hunmin_buffered_preedit_candidate_margin(const hunmin_buffered_preedit *l)` | Score difference top-1 minus runner-up over the full non-empty post-guard, pre-truncation live list: `+INFINITY` only when exactly one live candidate exists before `candidate_max` truncation, finite when two or more exist even if `candidate_max=1` returns one entry, `NAN` when empty/suppressed (corrected in §11.2). |
 | `const char *hunmin_buffered_preedit_candidate_model_version(const hunmin_buffered_preedit *l)` | Public model/rule version from `meta.json`, plus `/<personal schema version>` or `/none`; `""` when no data is loaded, never NULL. |
-| `int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out)` | Replace the eligible layer-held span with candidate `i`, clear composing/engine/pending-restore state and the candidate list, fill `out` (`consumed=1`, `commit` = replacement text followed by exactly one ASCII space, `preedit=""`) and set the layer's `delivered` string to `out.commit` (so JNI can read `hunmin_buffered_preedit_delivered` without a struct return). The trailing space is delivered text only (FE24 2026-12-27 amendment, #514): candidate identity/rank/FE25 full-word text stay unsuffixed; empty remainder commits one space. Returns 1; 0 for stale/out-of-range index or ineligible candidate, changing nothing (including no space). |
+| `int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out)` | Replace the eligible layer-held span with candidate `i`, clear composing/engine/pending-restore state and the candidate list, fill `out` (`consumed=1`, `commit` = replacement text followed by exactly one ASCII space, `preedit=""`) and set the layer's `delivered` string to `out.commit` (so JNI can read `hunmin_buffered_preedit_delivered` without a struct return). The trailing space is delivered text only (FE24 2026-12-27 amendment, #514): candidate identity/rank/FE25 full-word text stay unsuffixed; empty remainder commits one space. Returns 1; 0 for stale/out-of-range index or ineligible candidate, changing nothing (including no space) and clearing the delivered string so an earlier commit cannot be replayed (#515). |
 | `void hunmin_buffered_preedit_candidate_context_clear(hunmin_buffered_preedit *l)` | Clear the in-memory previous-word ring (document/focus change, FE23). Also cleared by `reset`, layout/mode/language change, and `external_text`. |
 | `void hunmin_buffered_preedit_candidate_suspend(hunmin_buffered_preedit *l, int suspended)` | Engine-visible FE21 Hanja-session flag: `suspended != 0` immediately invalidates the cached FE24 list (count 0, generation advances), makes `refresh` return 0, and makes the classifier ignore the FE24 selection key; `0` re-enables FE24 refresh on the next call. Frontends call it when a Hanja suggestion/conversion session opens and closes. |
 | `void hunmin_buffered_preedit_candidate_set_personal_state(hunmin_buffered_preedit *l, const hunmin_candidate_personal_state *state)` | Optional #428 provider handle (§5); NULL detaches. State may be changed between refreshes; a failing/mismatched provider falls back to public-only for that refresh. |
@@ -109,7 +109,8 @@ selection (`candidate_choose`/`candidate_choose_at`) also clears/consumes the
 word state and cancels any pending #339 mixed request via the shared job
 sequence (the deferred mixed contract in `docs/DESIGN-MIXED-STEM-PARTICLE.md`
 §Input-latency protection); `candidate_choose_at` clears any prior pending
-judgement at entry on stale/version-mismatch failure exactly as §3.3/`candidate_choose`.
+judgement and the delivered string at entry on stale/version-mismatch failure
+exactly as §3.3/`candidate_choose` (#515).
 
 ### 2.3 Parameters, kinds and limits
 
@@ -1198,7 +1199,8 @@ records the shipped artifact's measured sizes.
 - allocation failure/OOM on optional cache: drop the list, keep typed text;
 - personal provider absent/corrupt/failing/version-mismatched: zero overlays/public
   base, never an error to typing; stale list selected after word change: `choose`
-  returns 0 and changes nothing; option change invalidates the list.
+  returns 0, commits nothing and clears the delivered string (#515); option
+  change invalidates the list.
 
 ### 7.3 Testing plan
 
