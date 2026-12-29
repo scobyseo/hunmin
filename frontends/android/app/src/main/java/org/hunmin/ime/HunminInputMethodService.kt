@@ -263,7 +263,7 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     /** Per-editor session retained across a temporary app/window switch
-     *  (FE23 2026-12-29 amendment, issue #518). The active editor's fields
+     *  (FE23, issue #518). The active editor's fields
      *  are the service's properties below; parked sessions keep their own
      *  layers, snapshots and candidate state until restored or retired. */
     private class EditorSession {
@@ -1210,7 +1210,7 @@ class HunminInputMethodService : InputMethodService() {
     override fun onWindowHidden() {
         keypad?.flushTouchCorrection()
         suggestionWriter?.setSecureField(isSecureEditor, nowUs())
-        // FE23 2026-12-29 amendment (#518): hiding the window for a temporary
+        // FE23 (#518): hiding the window for a temporary
         // app switch keeps the editor's composition, BackSpace snapshot
         // history, candidate round and context ring. Do not settle/finish the
         // pending round or clear the context here; an explicit teardown
@@ -1352,7 +1352,7 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     /** A new editor gets a new engine; the original editor's session is retained
-     *  per FE23 (2026-12-29 amendment) so returning to it continues its work.
+     *  per FE23 so returning to it continues its work.
      *  Same-editor `restarting=true` keeps the active session untouched. */
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
@@ -1431,7 +1431,7 @@ class HunminInputMethodService : InputMethodService() {
             super.onFinishInput()
             return
         }
-        // FE23 2026-12-29 amendment (#518): temporary app/window switch parks
+        // FE23 (#518): temporary app/window switch parks
         // the same editor's session instead of closing it. The base
         // implementation calls finishComposingText on the old connection, which
         // would commit the composing region and duplicate it on return, so it

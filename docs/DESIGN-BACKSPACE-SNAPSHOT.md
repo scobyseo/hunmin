@@ -499,6 +499,31 @@ Per delivery form:
 - Add/adjust Android unit tests for all branches above (KEY, SYLLABLE target
   bound, WORD non-empty/empty, ALL) and verify no `keys_bad` reliance.
 
+### 4.6 Focus changes preserve the snapshot stack
+
+FE23 preserves the layer object and its snapshot stack when focus temporarily
+leaves an editor/document (including another app's input in between):
+
+- **Android** keeps each editor's adapters/layer in `EditorSessionStore`; the
+  active same-editor `restarting=true` path keeps the layer, `onFinishInput`
+  parks the session without resetting it, a different editor gets a fresh layer,
+  and returning restores the layer so BackSpace continues popping the parked
+  stack. Eviction/destroy closes the layer (and its stack) once.
+- **TSF** parks the per-document `DocState` (including the layer and candidate
+  flow) keyed by document manager; switching documents or temporarily losing
+  focus does not reset the layer, so returning continues the snapshot pop. TSF
+  also parks pending interim delivery/candidate drains and candidate mixed work
+  with the document. Explicit `Deactivate`, config apply, secure bypass and
+  document uninit reset/discard the stack as before.
+- **fcitx5/IBus** preserve the per-InputContext/per-engine layer on temporary
+  `focus_out`/`InputContextFocusOut` and republish presentation on focus return;
+  explicit reset, secure transition and deactivation still flush/reset the layer
+  and clear its stack. Other contexts/engines have independent layers.
+- A focus change to a different document/editor never shares or mutates the
+  preserved layer's stack; the per-editor parking structures above own the
+  state, and the shared built-in legacy Hanja suggest list/session is isolated
+  per editor/context through `hunmin_suggest_state_save/restore/free`.
+
 ## 5. Candidate window, autoswitch and FE25 ordering
 
 ### 5.1 Candidate window and autoswitch

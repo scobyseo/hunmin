@@ -10,11 +10,12 @@ No requirement text, engine/ABI/layout/data/golden files, Android, Linux
 frontends, installer or installed TSF files were changed; no push/merge/issue
 closure was performed.
 
-Requirement basis (unchanged): `docs/SPEC-TSF.md` §TSF20 and
-`docs/SPEC-FRONTEND.md` §FE23. Mechanism/design records:
-`docs/DESIGN-TSF-CANDIDATE.md` §3.1/§3.3 and `docs/WINDOWS-TSF-BUFFERING.md`
-(the dated 2026-12-27 record). Design/record updates: docs commit `b542cd1b`
-and this follow-up record update after `f7f6a7a3`.
+Requirement basis: `docs/SPEC-FRONTEND.md` §FE23 (the temporary-focus-loss
+discard behavior recorded here was superseded by issue #518 on 2026-12-29;
+current implementation is `docs/IMPLEMENTATION-518.md`). Mechanism/design
+records: `docs/DESIGN-TSF-CANDIDATE.md` §3.1/§3.3 and
+`docs/WINDOWS-TSF-BUFFERING.md` (the 2026-12-27 record, marked superseded). Design/record updates: docs commit `b542cd1b` and this follow-up
+record update after `f7f6a7a3`.
 
 ## Premise check
 

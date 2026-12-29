@@ -2035,8 +2035,9 @@ ROT_LOCK=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')
 enter_landscape \
   || fail_rotation "#463: rotation did not reach landscape within 15 s"
 # On this AVD the test editor activity relaunches on rotation, so the IME
-# input session restarts and drops the old composition (FE23). Assert the
-# landscape chip/strip geometry with a fresh fixture word after rotation.
+# input session relaunches as a fresh editor; FE23 preserves the same-editor
+# composition on a same-editor restart but a relaunched editor starts fresh.
+# Assert the landscape chip/strip geometry with a fresh fixture word after rotation.
 restore_surface || fail_rotation "#463: cannot restore the editor after rotation"
 # Backing out to the launcher resets rotation; lock landscape again with the
 # editor foreground before capturing the landscape candidate chip.

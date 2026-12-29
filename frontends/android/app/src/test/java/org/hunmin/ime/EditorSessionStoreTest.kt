@@ -1,8 +1,7 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * Tier E1: the pure editor-session retention decisions for FE23 (2026-12-29
- * amendment, issue #518). These are the same decisions the service uses when
+ * Tier E1: the pure editor-session retention decisions for FE23 (issue #518). These are the same decisions the service uses when
  * Android calls onStartInput(onFinishInput) around an app/window switch.
  */
 package org.hunmin.ime

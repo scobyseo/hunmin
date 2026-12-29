@@ -828,7 +828,7 @@ behaviour), or **out** (outside the Track 1/FE24/FE25/FE26 scope).
 | Special-function modifier rows and chords | `AutoSwitchMod`, `VoiceMod`; shared parser `frontends/common/special/special_mod.h`; engine special host/chord path (#488) | `auto-switch-mod`, `voice-mod`; same shared parser and engine special host/chord path (#488) | **both** — same modifier vocabulary and chord table; `VOICE` is refused on both because neither has a recorder |
 | Editor hints and secure-field handling | reads fcitx5 `CapabilityFlag` (`Password`/`Sensitive`/etc.) into shared `hunmin_editor_hint` | reads IBus `set_content_type(purpose, hints)`; maps `HIDDEN_TEXT` to password bypass, reports `PRIVATE`/`MULTILINE`, ignores `LATIN` | **both** — one shared `hunmin_editor_hint` policy and bypass function; the signal vocabulary translation is **host** (see `docs/DESIGN-LINUX-INPUT-HINTS.md`) |
 | Key translation and returned keys | fcitx5 key events mapped to shared `(base, shift)`; declined keys return to the host | IBus keyvals/modifier masks mapped by `hunmin_ibus_translate_key`; declined keys return `FALSE` and keys pass through | **host** — platform key model differs; shared classifier decides in both |
-| Focus, commit policy and layer rebuild | commit unit config, focus-out flush, live layer rebuild | commit unit config, focus-out flush, live layer rebuild | **both** — shared layer and FE17/FE26 rows; host lifecycle callbacks are adapter-owned |
+| Focus, commit policy and layer rebuild | commit unit config, live layer rebuild; temporary focus loss retains per-context layer/snapshots/candidates and explicit reset flushes+resets | commit unit config, live layer rebuild; temporary focus_out retains per-engine layer/snapshots/candidates and explicit reset flushes+resets | **both** — shared layer and FE17/FE26 rows; host lifecycle callbacks are adapter-owned (FE23) |
 | Packaging and installation | fcitx5 addon and simulation tool in `hunmin` (noble, `fcitx5 >= 5.1.7`); `hunmin-en-us` recommended | `hunmin-ibus` + `hunmin-ibus-settings` (`ibus >= 1.5.26`, Ubuntu 22.04 profile); `hunmin-en-us` recommended | **host** — separate distribution profiles ruled in #289; `libhunmin`, `hunmin-data` and dictionary packages are shared |
 | Test and evaluation coverage | D1/D2/D3 fcitx5 lanes plus shared conformance, FE24/FE25, frontend-config and mutation tests | D1/D2/D3 IBus lanes (`engine-d1-ibus*`, `engine-d2-ibus-ui`, `engine-d2-ibus-settings-ui`, `engine-d3-ibus*`) registered and run in the `ibus-jammy` job; shared conformance/FE24/FE25/config tests | **both**, with documented evaluation gaps below; `docs/TESTING.md` "IBus ↔ fcitx5 evaluation coverage" is the row-by-row source |
 
@@ -855,6 +855,40 @@ editor-hint bits) and those covered by `#462`/`#468`/`#498` are implemented.
   documented in `docs/TESTING.md`; no separate ruling is recorded here;
 - the former FE11 thin-budget question is superseded by `#490`: FE11 now states
   ownership constraints and treats adapter code-LOC as an advisory signal.
+
+### 8.6 Focus changes preserve per-editor work
+
+Current FE23 mechanism across the frontends (implementation record:
+`docs/IMPLEMENTATION-518.md`):
+
+- **Android** retains one session per editor key (`EditorKey` from package/field/
+  input type/ime options) in `EditorSessionStore`: hardware and touch adapters,
+  `CandidateEditorState` and mode/hint/voice fields. `onStartInput(restarting=true)`
+  keeps the active session; `onFinishInput` parks it without closing or
+  `finishComposingText`; a different editor gets fresh state; return restores the
+  session and republishes its preedit/candidate UI. Parked layers stop mixed work
+  (`HunminAdapter.parkMixedWork`) and retired/evicted sessions are closed once.
+- **TSF** parks a `DocState` per document manager (`CTextService` in `tsf.cpp`):
+  layer, candidate flow, composition/context/text, conversion display, host
+  notes, hangul mode and `DeliveryState` (`Delivery::SaveState`). Unfocused keys
+  pass through before any state mutation; temporary focus loss parks candidate
+  presentation/mixed publication without discarding work; a different document
+  gets fresh isolated state and return restores the parked state. Captured Hanja
+  suggest list/session state (`hunmin_suggest_state_*`) keeps the shared legacy
+  candidate list per document; `OnUninitDocumentMgr`, config apply and Deactivate
+  dispose active/parked state, end compositions and settle pending FE25 rounds, and
+  the retained map is bounded to eight documents.
+- **fcitx5** keeps one `HunminState` per InputContext: `focusSuspend` clears only
+  the published preedit/candidate/aux presentation (with `clientPreedit` marked
+  `DontCommit` so core does not commit it on focus-out) and `focusResume`
+  republishes the preserved preedit/candidate view; explicit reset/deactivate and
+  secure/config teardown still use `focusChange` flush+reset. Per-state
+  `hunmin_suggest_state_*` snapshots isolate legacy Hanja lists across contexts.
+- **IBus** retains per-engine `hunmin_state` layer/snapshots/candidate/context on
+  `focus_out` (clearing only published preedit/candidate presentation) and
+  republishes on `focus_in`; explicit `reset` still flushes then resets and secure
+  teardown still resets. Each engine's `hunmin_suggest_state_*` snapshot isolates
+  legacy Hanja state across engine objects.
 
 ## 9. Wording
 
@@ -1085,10 +1119,10 @@ this audit was written against, because it is the shape the addon must keep.
 
 | Hook | When fcitx5 calls it | What we do |
 |---|---|---|
-| `activate(entry, icEvent)` | context becomes the active IM | `state->reset()` |
-| `deactivate(entry, icEvent)` | context stops being the active IM | delegates to `reset` |
+| `activate(entry, icEvent)` | context becomes the active IM or focus returns | `focusResume()` on `InputContextFocusIn` (preserved work republished); `reset()` for other activation events |
+| `deactivate(entry, icEvent)` | context stops being the active IM or focus leaves | `focusSuspend()` on `InputContextFocusOut` (preserve per-context state, clear presentation); `reset(entry,event)` for explicit IM-switch/deactivation |
 | `keyEvent(entry, keyEvent)` | every key press **before** the client sees it | map, then feed the layer: `filterAndAccept()` or pass |
-| `reset(entry, icEvent)` | focus change / explicit reset | `flush()` then `reset()` |
+| `reset(entry, icEvent)` | explicit reset | `flush()` then `reset()` |
 | `reloadConfig()` | addon config (re)load | `readAsIni(config_, "conf/hunmin.conf")` |
 
 `getConfig()`/`setConfig()` round-trip the addon's own `Layout` option through
@@ -1201,9 +1235,9 @@ rebuilds the `hunmin_ic` on a key event. `setConfig` therefore only calls
 next key".
 
 **Assumes** nothing reads `hunmin_ic` between a layout change and the next key.
-**Holds only because `updateUI()` is the sole reader and is itself called from
-the key path.** If a future feature reads preedit on focus change, this
-becomes a use-after-stale-layout bug rather than a crash.
+**Holds because `updateUI()` is called from the key path and from `focusResume()`,
+and a config apply resets/rebuilds every live layer before any later focus
+return; a rebuilt layer is never read through a stale layout cache.**
 
 The resolved layout is now passed in per key event from
 `HunminAdapter::layoutFor()`, so a profile change takes effect on the next
@@ -1223,15 +1257,15 @@ loads but has no layout for the configured id fails later in `ensureIc`, per-key
 constructor for the `InputContextManager`'s lifetime, but it is an inconsistency
 worth noting: one of the three sites assumes, the other two defend.
 
-### A10. `hunmin_ic_flush` on `reset` is deliberate
+### A10. Explicit reset flushes; temporary focus loss preserves
 
-`reset()` calls `flush()` then `hunmin_ic_reset()` so in-flight composition is
-committed rather than dropped when focus moves.
-
-**Assumes** committing on focus-out is the desired UX. It is a product
-decision, not a technical one, and it is *not* symmetric with
-`HunminState::reset()` (the internal one), which drops everything. Both are
-called from different places; the naming makes this easy to get wrong.
+`HunminState::focusChange()` on explicit reset/deactivation flushes the word
+(`commit_word`/`focus_clear`) then resets the layer; `HunminState::reset()` is
+the silent internal drop. Temporary `InputContextFocusOut`/`FocusIn` use
+`focusSuspend()`/`focusResume()`, preserving the layer, BackSpace snapshots,
+candidate/context state and pending round while clearing/republishing only the
+presentation. `clientPreedit` carries `TextFormatFlag::DontCommit` so fcitx5
+core's focus-out commit path leaves the preserved composition untouched.
 
 ### The panel and the preedit are separate lifetimes
 

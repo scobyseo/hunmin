@@ -412,7 +412,7 @@ contiguous processed prefix and processed slots are zeroed. A gap does not advan
 past an unsettled round without accounting for it.
 
 **Ingest triggers (explicit).** Ingest is attempted at: (1) word commit or space;
-(2) focus change / document change; (3) explicit candidate-window close; (4) mode
+(2) explicit reset or fresh/different document change (temporary focus switch preserves work); (3) explicit candidate-window close; (4) mode
 switch; (5) selection (it ingests earlier settled rounds; the
 selected-uncommitted round itself waits for its word boundary); (6) secure-field
 entry (settle pending to `unknown`, then ingest); (7) session end/unload; (8) the
@@ -1076,7 +1076,8 @@ record. The contract is event-based and identical for the C session
 | word boundary reached with delivery/commit (word commit/space, focus flush that delivers the word, immediate candidate commit where the frontend defines that commit as the boundary) — `round_boundary(observed_final_word)` | `kept`, `dt=suggestion→boundary`, `sd` preserved | `dismissed` if observed final word hashes equal to `th`, else `retyped` with `fh` (requires observed final word; hash uses NF) |
 | newer suggestion round written without explicit settle (writer fallback `round_boundary(NULL)`) | **`unknown`** with `sd` preserved — automatic fallback is not an asserted boundary; `kept` requires an explicit boundary call | `unknown` (not `dismissed`) |
 | explicit `round_boundary(NULL)` with an unselected round | `kept` | `unknown` |
-| focus loss / document change with word delivered or observed final word | `kept` only via explicit `round_boundary(observed)` after accepted delivery/boundary; otherwise `unknown` with `sd` preserved | `dismissed`/`retyped` from observed final word; `unknown` if unobserved |
+| temporary focus/app switch (FE23) | no settlement; the pending/selected-uncommitted state stays preserved with the editor/document | no settlement; preserved with the editor/document |
+| explicit reset/document close/different-document teardown with observed word | `kept` only via explicit `round_boundary(observed)` after accepted delivery/boundary; otherwise `unknown` with `sd` preserved | `dismissed`/`retyped` from observed final word; `unknown` if unobserved |
 | session end / process shutdown (`session_end`/`shutdown`) | **`unknown`**, `sd` preserved — session end is not a word boundary | `unknown` |
 | entering a secure field (hook) | `unknown`, `sd` preserved, then suppress | `unknown`, then suppress |
 | delivery refusal / absent document span / host rejected candidate text | **`unknown`** via explicit `hunmin_suggestion_settle(seq, UNKNOWN, dt, sd, NULL)` with `sd` preserved; never `round_boundary`, never `kept` | `unknown` via explicit settle or round boundary |
@@ -1141,9 +1142,13 @@ record. The contract is event-based and identical for the C session
   selections as accepted. Preserve `sd`; unselected remains `unknown`. With a
   sink, session end then ingests; without a sink, final records stay in the ring
   for the next process/reader.
-- **Focus loss (FE23):** the frontend copies the observed final word via
-  `candidate_typed_word_copy` into a caller-owned buffer before the layer/reset
-  clears it (DESIGN-CANDIDATE-MODEL §11.1), settles through
+- **Temporary focus/app switch and explicit teardown (FE23):** temporary
+  focus loss (`focus_out`/`InputContextFocusOut`, TSF parked document/thread
+  focus loss) preserves the pending round, selected-uncommitted state and
+  observed word with the editor/document; it neither flushes, settles nor resets.
+  On explicit reset/document close/deactivation the frontend copies the observed
+  final word via `candidate_typed_word_copy` into a caller-owned buffer before
+  the layer/reset clears it (DESIGN-CANDIDATE-MODEL §11.1), settles through
   `round_boundary(observed_copy)` if a word boundary was reached (delivery
   accepted), or calls explicit `settle(..., unknown, ...)` per pending seq if the
   word was abandoned/unobserved, then resets. It must not retain the borrowed
@@ -1912,7 +1917,7 @@ names where already added):
   and must follow the same single-handle/key-source lifecycle.
 
 **Android trigger calls.** The service keeps one `SuggestionRecordIntegration`
-and drives one FIFO queue. It calls ingest at finish/focus change, secure-field
+and drives one FIFO queue. It calls ingest at explicit teardown (`onDestroy`/eviction), secure-field
 entry (after settlement), disable (`setEnabled(false)`), shutdown
 (`shutdown()`), and the 15 s handler tick (`timerTick()`), plus a
 `flush(eventUs)` command on the same triggers for live keys when no ring

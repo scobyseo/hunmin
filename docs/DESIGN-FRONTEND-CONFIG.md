@@ -227,7 +227,7 @@ they are not mistaken for gaps:
 
 1. **Engine policy / requirement**, not a preference: editor input-hint
    bypass (`TSF19`, `HINT-engine-role`), FE21 Hanja conversion cycles, FE23
-   focus settlement, secure-field suppression, layout data semantics. These
+   focus retention/teardown, secure-field suppression, layout data semantics. These
    must not become user-switchable.
 2. **Measurement / test / debug environment seam**: listed in `§2.2`. A seam
    may stay, and must not be the sole setting for a feature the product offers.

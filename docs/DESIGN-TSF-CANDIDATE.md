@@ -7,10 +7,10 @@ Status: **design at revision 3 for issue #461, implemented (FE24/FE25 TSF); the 
 Ids at first use: FE2 = one key rule in the engine; FE3 = no frontend word buffer; FE4 = one delivery
 per word at a boundary; FE5 = commit unit (`word` or `syllable`); FE14 = data terms travel with the
 data; FE15 = append-only ABI; FE17 = the five settings rows; FE18 = Backspace edits the composing
-word; FE21 = Hanja selection converts its span; FE23 = focus change settles the word; FE24 = shared
+word; FE21 = Hanja selection converts its span; FE23 = focus changes preserve each editor's working
+state, no note crosses documents, and unfocused keys pass through untouched; FE24 = shared
 candidate model; FE25 = shared suggestion record; TSF9 = candidate window and key; TSF11 = interim Hanja
-candidate is one character; TSF13 = one data directory wins; TSF19 = secure field never composes;
-TSF20 = unfocused keys pass through.
+candidate is one character; TSF13 = one data directory wins; TSF19 = secure field never composes.
 
 ## 0. Shared prerequisites (separate owning tasks; not worked around here)
 
@@ -191,19 +191,27 @@ that clears layer state:
   rewrites the in-flight span, then calls `TsfCore::OnDeliverySettled(nullptr)` (shell uses
   `lastCtx_`/caret) to refresh and update the popup. Refreshing before that drain uses a stale
   `client_prefix`. The timer/`FlushPending` path checks focus/context (`TsfCore::DeliveryHasFocus`)
-  before writing or refreshing; a lost focus runs the shell cleanup (`OnDeliveryFocusLost` →
-  `DiscardInFlightWord`) instead of writing or publishing, directly covered by the tier-F1 tests
-  that drop `ITfThreadMgr::GetFocus` to null and call `FlushPendingDocWrites()` without any
-  `OnSetFocus` callback. Focus loss clears every pending interim operation through
-  `Delivery::DiscardPendingState`: posted `kPendingWrite`/`kPendingDrain`/`kPendingCandidateDrain`
-  timers, `pendingReplacement_`, `pendingDeadCopy_`, candidate drain fields, span
-  `preStart_`/`preLen_` and the cached `interimHwnd_`. A queued candidate drain still reports
-  `OnCandidateDrainResult(false, seq)` once (UNKNOWN preserving `sd`), and `ResolveControl` refuses
-  a cached destroyed control rather than re-resolving `GetFocus()` to an unrelated window. The same
-  cleanup runs before `lastCtx_` updates on a document/context transition (`ApplyContextChange`),
-  so a non-null focus/context switch cannot leave an old-span pending write/drain to run against the
-  old control or the new document's control; the same/different-document FE23 branches still govern
-  ring and fused-copy-note preservation.
+  before writing or refreshing. A temporary focus loss (null focused document / keystroke focus
+  loss) parks the pending interim operation (`DeliveryFocusIsTemporaryLoss()` → no timer run); the
+  returned document's `OnSetFocus`/`ApplyContextChange` re-arms it with `Delivery::ResumePending`,
+  directly covered by the tier-F1 tests that drop `ITfThreadMgr::GetFocus` to null and call
+  `FlushPendingDocWrites()` without any `OnSetFocus` callback, then restore focus and flush. A
+  genuine different-context focus move without a callback runs `OnDeliveryFocusLost`, which fetches
+  the new document and switches to it instead of discarding the old document's state. `ResolveControl`
+  refuses a cached destroyed control rather than re-resolving `GetFocus()` to an unrelated window. A
+  document/context transition (`ApplyContextChange`) parks the active document's `DocState` (layer,
+  BackSpace snapshot stack, candidate flow, composition, notes, `hangulMode` and `DeliveryState` in
+  `DocState`/`Delivery::SaveState`) under its `ITfDocumentMgr`; a new document gets fresh isolated
+  state, and returning loads the parked `DocState` and republishes it. Explicit teardown
+  (`Deactivate`, secure bypass, config apply, `OnUninitDocumentMgr`) still discards/settles as
+  before; `DiscardInFlightWord`'s `Delivery::DiscardPendingState` remains the explicit cleanup path
+  (pending timers, `pendingReplacement_`, `pendingDeadCopy_`, candidate drain fields, span
+  `preStart_`/`preLen_` and `interimHwnd_`, with a queued candidate drain reporting
+  `OnCandidateDrainResult(false, seq)` once/UNKNOWN preserving `sd`). A same-document view switch
+  keeps the document's layer/ring/fused-copy note and cancels the old control's pending operations
+  as before. The per-document snapshot also carries the candidate object's parked mixed state:
+  `Candidates::ParkForInactive` hides windows and invalidates pending mixed work without settling
+  or clearing the candidate view/round, and `ResumeFromInactive` re-enables it on return.
 - **`word_cap` half-flush:** `process_key` returns the flushed half as `out.commit`; the layer
   records it in `client_prefix` and clears the context ring. TSF delivers it, refreshes after
   delivery settles; `choose` replaces only the remaining held span; if nothing is held refresh
@@ -301,42 +309,34 @@ the layer resets or the word ends. **Final-word capture** uses
 `dismissed`/`retyped` and is never rebuilt from the display. If no word is observable (abandoned
 focus loss, purge), outcome is explicit unknown (below).
 
-FE23 exact call sites (all document/context transitions through `ApplyContextChange` first call
-`Delivery::DiscardPendingState()` — §3.1 — before updating `lastCtx_`; the same/different-document
-branches below still govern layer/ring/fused-copy preservation):
+FE23 exact call sites (a same-document context transition still calls
+`Delivery::DiscardPendingState()` before updating `lastCtx_`; a different document parks/restores
+per-document `DocState` instead of settling, while the same-document branch keeps layer/ring/notes):
 
-- `CTextService::SettleOldDocumentNotes(pic)` (`keydispatch.cpp`): remove the early return on empty
-  `hostFusedCopy_`; whenever `lastCtx_ && lastCtx_ != pic`, compute `oldDoc`/`newDoc` first, close
-  the suggestion and settle the pending round from the captured final typed word. **Ordering fix
-  for FE23:** existing `TrackKeyContext` calls `SettleOldDocumentNotes` before `DetachComposition`,
-  and `DetachComposition` calls `commit_word` → `hm_cand_on_boundary`, which inserts the old word
-  into the context ring; clearing before that detach would repopulate the ring. On a document
-  change, detach/end the old composition in its old context with context-ring insertion suppressed
-  (`DetachCompositionForDocumentChange`, or equivalent flag) and then call
-  `hunmin_buffered_preedit_candidate_context_clear(preedit_)` **after** the old-word settlement/
-  detach; alternatively clear again after detach. Only then clear host notes and update the context.
-  A same-document view keeps the context ring and closes only the suggestion.
-- `CTextService::TrackKeyContext(pic)` computes `sameDocument` before any change, runs the
-  capture/settle, detaches the old composition with ring insertion suppressed when the document
-  manager changed, clears the ring after detach if `!sameDocument`, then updates `lastCtx_`; a
-  same-document context switch does not clear the ring.
-- `CTextService::OnSetFocus(ITfDocumentMgr *pdmFocus, pdmPrevFocus)` (`tsf.cpp`): on a different
-  document manager (or `pdmFocus` change), close suggestion, settle pending from the captured final
-  word (explicit unknown if unobserved), detach/end the old composition first with ring insertion
-  suppressed, then clear the context ring for the document change — never before the old-word
-  detach/commit. Tests cover same-document and different-document calls through the mock, including
-  that an old-word context score has no effect on the next suggestion in the new document. On a null
-  `pdmFocus` (window switch to another app/thread), run `DiscardInFlightWord()`: discard the
-  in-flight word without writing it, end any live composition empty, clear notes and reset the
-  layer, close/settle pending suggestion/candidate/mixed state UNKNOWN preserving `sd`, and cancel
-  every pending interim operation (§3.1); repeated null/key-sink focus loss is idempotent. `lastCtx_`
-  is kept so returning to the same context starts a fresh composition while a later different
-  document still runs `ApplyContextChange`'s FE23 settlement/ring clear; tests cover null focus then
-  a different document's old-context ring/notes not carrying over.
-- `CTextService::OnSetFocus(BOOL fFocus)` (`tsf.cpp`): false → `DiscardInFlightWord()` first closes
-  the suggestion and explicitly settles pending rounds `UNKNOWN` preserving any `sd`, cancels every
-  pending interim operation (§3.1), then ends the composition empty, clears notes and resets the
-  layer; no stale choice survives and a repeated focus loss is a no-op.
+- `CTextService::SettleOldDocumentNotes(pic)` / `TrackKeyContext(pic)` (`keydispatch.cpp`) call
+  `ApplyContextChange(pic)`. Same-document context changes keep the layer, context ring and
+  fused-copy note, close/settle the suggestion from the captured final word, cancel the old view's
+  pending interim operations, and detach the old composition preserving the ring. A different
+  `ITfDocumentMgr` calls `SwitchDocumentContext(pic)`: the active document's fields (layer,
+  candidate flow, composition/context/compText, conversion display, fused/paste notes,
+  `hangulMode`, saved `DeliveryState`) are parked in a `DocState` keyed by the old document manager
+  with `cand_->ParkForInactive()`, and the new document's retained `DocState` is loaded or a fresh
+  one is built (`BuildLayer`, fresh candidate flow, fresh delivery state). The old document's
+  candidate round/context ring/snapshots stay with it; the new document cannot see them, and
+  returning restores them (`LoadDocState` + `cand_->ResumeFromInactive`).
+- `CTextService::OnSetFocus(ITfDocumentMgr *pdmFocus, pdmPrevFocus)` (`tsf.cpp`): null `pdmFocus`
+  (temporary window/app switch) is a no-op that preserves the active document's state; non-null
+  focus goes through `ApplyContextChange` (artificial different-document switch parks/restores,
+  same-document keeps layer/ring/notes). Unfocused TSF key pass-through is enforced by
+  `HasEditContextFocus`: both key phases pass unclaimed, feed nothing and start no composition.
+- `CTextService::OnSetFocus(BOOL fFocus)` (`tsf.cpp`): keystroke focus loss/return only toggles
+  `keyFocus_` (return calls `ResumePending`); it does not discard the same editor's layer,
+  snapshot history, composition, candidate flow or notes.
+- `CTextService::OnUninitDocumentMgr` disposes a retained `DocState` for a destroyed document;
+  `ApplyConfigStore` and `Deactivate` dispose retained states as explicit teardown boundaries.
+- `CTextService::OnDeliveryFocusLost` (`keydispatch.cpp`) handles a focus move detected by the
+  posted-delivery guard without an `OnSetFocus` callback by switching to the focused document
+  (parking the old one); only with no focused context does it fall back to `DiscardInFlightWord`.
 - `HintBypass` (`keydispatch.cpp`): call `hunmin_suggestion_frontend_set_secure(1)` first (the hook
   settles pending `UNKNOWN` preserving `sd` and suppresses); then hide/close the suggestion
   presentation **without re-settling or overwriting** the record, then `PurgeHintComposition`.
@@ -509,9 +509,15 @@ round whenever the composing word changes or the suggestion hides, even if no ne
 - **Hanja opened:** close suggestion, settle pending as `dismissed` (typed word unchanged, no
   selection), then suspend FE24 (2.2). Hanja miss keeps the suggestion closed/settled and passes the
   key.
-- **focus loss/abandoned word/session end:** explicitly settle each pending seq
-  `HUNMIN_SUGGESTION_OUTCOME_UNKNOWN` (dt now, `sd` preserved if selected, no `fh`) via
-  `hunmin_suggestion_settle`; do not rely on `round_boundary(NULL)`/`session_end` for selected pending.
+- **temporary focus loss:** keep the pending round and candidate flow with the document's
+  `DocState`; a queued interim candidate drain is parked and completes (`kept`) on return, and no
+  settlement/write occurs while unfocused. **Deactivate/different-document teardown, abandoned
+  word and session end:** explicitly settle each pending seq `HUNMIN_SUGGESTION_OUTCOME_UNKNOWN`
+  (dt now, `sd` preserved if selected, no `fh`) via `hunmin_suggestion_settle`; do not rely on
+  `round_boundary(NULL)`/`session_end` for selected pending. A different-document switch parks
+  the old document's pending round with that document (it does not settle it); returning may
+  complete it, and `Deactivate`/session end cancels and settles the active/parked state.
+
 - **secure field:** the hook settles pending `UNKNOWN` preserving `sd`, then suppresses; TSF hides
   presentation without re-settling; no suggestion is written while secure.
 
@@ -628,9 +634,11 @@ the existing secure-field test. Cases:
 6. FE18 Backspace after suggestion (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`): popup hidden, refresh 0, pending round settles `retyped`/`dismissed`
    from captured final word; FE23 same-document vs different-document context switch through
    `OnSetFocus`/`SettleOldDocumentNotes`/`TrackKeyContext`: same-document keeps context; different
-   document detaches/commits the old word with ring insertion suppressed then clears, and a test
-   asserts **an old-word context score has no effect on the next suggestion in the new document**;
-   focus loss/Deactivate settles explicit unknown; Deactivate→Activate restarts the process session
+   document parks the old `DocState` (layer, snapshots, candidate flow/round, notes) and gives the
+   new document fresh state, and a test asserts **an old-word context score has no effect on the next
+   suggestion in the new document** and that returning restores/continues the old work; temporary
+   focus loss preserves the same document and keeps its pending drain; Deactivate/different-document
+   teardown settles explicit unknown; Deactivate→Activate restarts the process session
    (`hunmin_suggestion_frontend_start`) and later keys record again; secure field typing creates no key/ring/record and
    secure entry settles pending unknown preserving sd.
 7. FE5 syllable commit, TSF interim and `word_cap`: final-word capture before boundary clear,
@@ -640,8 +648,9 @@ the existing secure-field test. Cases:
    trailing ASCII space, document prefix never rewritten;
    word_cap uses the same prefix filter; context ring retained after choose in native and interim.
 8. Delivery contract: three-state `accepted-now`/`queued`/`refused`; queued interim does **not**
-   trigger `round_boundary`/kept until `OnCandidateDrainResult(true)`; focus loss/context
-   switch/Deactivate cancel a queued interim candidate drain before it can write the old span;
+   trigger `round_boundary`/kept until `OnCandidateDrainResult(true)`; temporary focus loss/
+   different-document switch parks a queued interim candidate drain with its document (resumes on
+   return), while `Deactivate`/explicit context teardown cancels it before it can write the old span;
    absent hwnd/span or failed native/interim drain → explicit settle `UNKNOWN` preserving `sd`, not
    `kept`; native empty remainder delivers the single trailing ASCII space (FE24 2026-12-27, #514)
    without early-return `InsertText`; selected `kept` has `sd`/`dt` and no `fh`, other shown rows are

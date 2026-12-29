@@ -40,8 +40,10 @@ not worked around in Kotlin.
 inside the centre gap in split landscape, §2.2). It is not a `PopupWindow`, a second
 `Window`, or the platform candidates view: no focus change and no window hide/reposition
 on show. `onCreateCandidatesView()` stays null and `onEvaluateFullscreenMode()` stays
-false (KP22). `onWindowHidden`/`onFinishInput` hide the strip and settle pending FE25
-rounds (§2.4, §5.2).
+false (KP22). `onWindowHidden`/`onFinishInput` park the editor's session (including
+the candidate strip/lifecycle state and pending FE25 round) for a possible return
+rather than settling/clearing it; `onDestroy`, eviction and explicit teardown
+settle/close it (§2.4, §5.2, §3.3).
 
 The strip is drawn only while the keypad is `VISIBLE` (KP12), page `TEXT`, language Hangul
 (`dubeolsik`, KP17), editor not secure, candidate data is READY, and a non-empty shown
@@ -168,7 +170,8 @@ where stated, and the context ring cleared where stated. `layerDisplay` is captu
 | voice/external text (`commitExternalText`) | clear chip | `roundBoundary(preeditBefore)` before text | engine `external_text` clears ring |
 | layout switch (`setLayout`) | clear chip | settle unselected pending with observed word / `modeSwitched` as applicable | engine clears |
 | selection move (`onUpdateSelection` abandoning composition) | clear chip | unselected pending → `roundBoundary(observed)` or `unknown` if word unobservable | `candidate_context_clear` |
-| `onFinishInput` / `onWindowHidden` / `onDestroy` | hide strip | §5.2 finish-input/secure/shutdown calls | `candidate_context_clear` |
+| `onFinishInput` / `onWindowHidden` | hide strip while inactive; session parked | retain pending FE25 round and context; explicit finish-at-destroy/eviction settles | retained (restored layer keeps its ring) |
+| `onDestroy` / eviction | hide strip | §5.2 secure/shutdown/eviction settlement; `candidate_context_clear` on new-editor layers | `candidate_context_clear` on new-editor layer only |
 | Hanja open/dialog close (`openHanjaWindow`, receiver/dialog exit) | hide and suspend / resume | no FE25 round from Hanja | untouched |
 | keypad visibility/page/secure change | hide on non-TEXT/non-Hangul/secure/hidden; no refresh in secure | secure entry `setSecureField(true)` | secure/selection clear |
 | offer round replacement by a new refresh | clear old chip before render | **explicit** `roundBoundary(oldHandle, observedLayerWord, boundaryUs)` before writing the new round (never rely on writer's automatic `roundBoundary(null)`, which yields `unknown`) | unchanged |
@@ -214,9 +217,10 @@ thresholds, classifies a cause or computes neighbours.
   the fresh layer ready and the next key refreshes. If #456 does not add the context-level
   prepare, prepare/refresh/choose must all run on the same per-layer worker with join on
   close; the context-level path is preferred because a background prepare holding a layer
-  pointer can race free. On adapter close/`onFinishInput`/`onDestroy`, pending tasks are
-  cancelled and the executor joined **before** freeing layers or `ctx`; `onDestroy` shuts
-  down the offer executor and joins before `hunminCtxFree`. Tests cover a cold first key
+  pointer can race free. On adapter close/eviction/`onDestroy` (not on `onFinishInput`,
+  which parks the session), pending tasks are cancelled and the executor joined
+  **before** freeing layers or `ctx`; `onDestroy` shuts down the offer executor and
+  joins before `hunminCtxFree`. Tests cover a cold first key
   before prepare completes (no load, no strip, latency bounded) and close while prepare is
   in flight.
 - **Refresh timing (one definition):** for every touch key reaching `touchEngine`
@@ -260,14 +264,27 @@ thresholds, classifies a cause or computes neighbours.
 ### 3.3 FE23 context ring and focus
 
 The engine updates its two-word context ring on same-document boundary commits and on a
-chosen candidate that ends the word. Android has no document identity (I9), and
-`onStartInput` creates a fresh layer (old context already gone), so the "same-document may
-keep" exception is not exercised: call `candidate_context_clear` on the fresh touch layer
-at `onStartInput`/`onFinishInput`, on a composition abandoned by `onUpdateSelection`, on a
-secure-editor transition and on external text. The engine also clears on layout, language,
-reset and external text; the frontend does not duplicate those rules. No note crosses
-documents (FE23); focus change closes the old word without delivering (Android
-convention).
+chosen candidate that ends the word. Android keys an editor session by
+`EditorKey(packageName, fieldId, inputType, imeOptions)` through `EditorSessionStore`:
+
+- `onStartInput(restarting=true)` (AOSP same-editor restart, no `onFinishInput`) keeps the
+  active session's touch/hardware layers, #509 BackSpace snapshots, candidate lifecycle
+  and editor fields; it does not recreate or overwrite a layer. Hint/secure changes are
+  applied safely (secure entry purges the session).
+- `onFinishInput` parks the active session without closing it and without the base
+  `finishComposingText`; a temporary app/window switch preserves its composition,
+  snapshots and candidate/context state. `onWindowHidden` likewise retains state.
+- A different editor gets fresh isolated state (fresh layer, fresh candidate lifecycle,
+  cleared touch-layer context ring, no notes/state from the previous editor). Returning
+  to a retained editor restores its session, candidate snapshot and ring and
+  republishes preedit/candidate UI to the current connection.
+- `candidate_context_clear` is therefore called on a fresh touch layer, on a composition
+  abandoned by `onUpdateSelection`, on a secure-editor transition and on external text;
+  restored editors keep their ring. The engine also clears on layout, language, reset and
+  external text; the frontend does not duplicate those rules.
+- Retired/evicted sessions and `onDestroy` close adapters exactly once; parked layers stop
+  their deferred mixed work (`parkMixedWork`) and are reattached on restore. The retained
+  map is bounded (`EditorSessionStore.DEFAULT_MAX_RETAINED = 4`).
 
 ## 4. Display policy, selection and replacement (FE24, FE5, FE18)
 
@@ -587,7 +604,7 @@ local ≠ CI because tier E1 registers only with `ANDROID_HOME`). Cases:
   prepare test proves all five per-pair tables (`lexicon.bin`, `ranking.json`,
   `meta.json`, `keys-dubeolsik.bin`, `error-onscreen-dubeolsik.json`) are loaded before
   READY and that the first refresh performs no lazy file I/O; adapter
-  close/`onFinishInput`/`onDestroy` while prepare is in flight frees safely (no
+  close/eviction/`onDestroy` while prepare is in flight frees safely (no
   use-after-free); refresh is never called before READY; release context creation passes
   only the shipped root while debug reaches `filesDir/hunmin-candidate` only when the
   dir exists.
@@ -602,10 +619,10 @@ local ≠ CI because tier E1 registers only with `ANDROID_HOME`). Cases:
   empty-remainder case delivering `" "`;
   stale choose changes nothing; missing data gives count 0/no strip; backspace makes
   refresh 0; mode/language/layout change clears; suspend clears list and Hanja open/close
-  `suspend(0)` on every exit path; context clear at `onStartInput`/`onFinishInput`/
-  selection-abandon with two editor sessions; no candidate/refresh/record in a secure
-  editor; fixture/doctor test that `evaluation_only` rows exist and are not in live
-  adjacency.
+  `suspend(0)` on every exit path; context clear on fresh-editor selection-abandon with
+  two editor sessions, while a parked/restored editor keeps its context ring and candidate
+  state across an app switch; no candidate/refresh/record in a secure editor;
+  fixture/doctor test that `evaluation_only` rows exist and are not in live adjacency.
 - **Geometry (B2/B9 + #429 2026-12-24):** candidate strip reserved stable height in
   portrait; landscape list vertical in the horizontal space freed by the 60 % key band
   and reserves zero vertical height. `keypadHeightDp` (excluding `LayoutPicker`, named
@@ -870,9 +887,9 @@ requirement or ruling.
   cleans the sideloaded `files/hunmin-candidate` tree, retries the cold-prepare
   race and checks secure-editor suppression. On this emulator the test editor
   activity relaunches on rotation (the IME session restarts and drops the old
-  composition per FE23), so the rotation check types the fixture word again and
-  asserts the landscape strip/keypad geometry; the chip is not assumed to
-  survive a session restart.
+  composition on a same-editor restart; the check types the fixture word again for the
+  landscape round and asserts the landscape strip/keypad geometry; the chip is not assumed
+  to survive a fresh editor/rotation relaunch.
 - **Production wiring (2026-12-22, branch `task/468-fe25-ingest-wiring`).**
   `HunminInputMethodService` now attaches the production touch candidate layer
   to the single `SuggestionRecordSession` handle, detaches it on the main

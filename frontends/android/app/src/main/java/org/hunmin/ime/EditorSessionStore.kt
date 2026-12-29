@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * EditorSessionStore — the pure editor-session retention decisions for FE23
- * (2026-12-29 amendment, issue #518). No Android types here: tier E1 drives
+ * (FE23, issue #518). No Android types here: tier E1 drives
  * the same store the service uses.
  *
  * A temporary app/window switch must preserve the same editor's composing

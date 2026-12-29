@@ -23,7 +23,7 @@ internal data class BoundarySettlement(
 )
 
 /** Per-editor candidate state retained across a temporary app/window switch
- *  (FE23 2026-12-29 amendment, issue #518). The context-level prepare state
+ *  (FE23, issue #518). The context-level prepare state
  *  and monotonic round counter stay service-wide in CandidateLifecycle. */
 internal data class CandidateEditorState(
     val secure: Boolean = false,

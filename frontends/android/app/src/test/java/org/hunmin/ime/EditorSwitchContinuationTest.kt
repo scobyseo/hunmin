@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * Tier E1: FE23 (2026-12-29 amendment, issue #518) service-lifecycle harness.
+ * Tier E1: FE23 (issue #518) service-lifecycle harness.
  *
  * The Android service cannot be instantiated in a JVM test, so this harness
  * drives the same components the service uses — EditorSessionStore, the
