@@ -53,6 +53,8 @@ struct hunmin_state {
     int mixed_ncancel;
     uint64_t mixed_ready_job;
     hunmin_mixed_request *mixed_ready_req;
+    /* FE23: saved legacy suggest list/session while this engine is unfocused. */
+    hunmin_suggest_state *legacy_suggest;
 };
 
 static int mixed_cancel_has_locked(hunmin_state *s, uint64_t job) {
@@ -496,6 +498,10 @@ hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
 
 void hunmin_state_free(hunmin_state *s) {
     if (!s) return;
+    if (s->legacy_suggest) {
+        hunmin_suggest_state_free(s->legacy_suggest);
+        s->legacy_suggest = NULL;
+    }
     state_mixed_stop(s);
     if (s->cand) {
         hunmin_candidate_frontend_set_mixed_hooks(s->cand, NULL);
@@ -822,6 +828,10 @@ void hunmin_state_flush(hunmin_state *s) {
 
 void hunmin_state_reset(hunmin_state *s) {
     if (!s) return;
+    if (s->legacy_suggest) {
+        hunmin_suggest_state_free(s->legacy_suggest);
+        s->legacy_suggest = NULL;
+    }
     /* Explicit reset cancels an active Hanja conversion and its FE22 reverse
      * state without writing or committing it (design §5.3/§4.2). */
     if (s->conv) hunmin_conversion_cancel(s->conv);
@@ -829,6 +839,33 @@ void hunmin_state_reset(hunmin_state *s) {
     hunmin_candidate_frontend_reset_local(s->cand);
     if (s->layer) hunmin_buffered_preedit_reset(s->layer);
     emit_preedit(s);
+}
+
+void hunmin_state_focus_out(hunmin_state *s) {
+    if (!s) return;
+    if (s->legacy_suggest) {
+        hunmin_suggest_state_free(s->legacy_suggest);
+        s->legacy_suggest = NULL;
+    }
+    s->legacy_suggest = hunmin_suggest_state_save(s->ctx);
+    /* Clear only what the host was shown; the layer, snapshots, conversion
+     * session, candidate view/pending round and context ring stay intact. */
+    if (s->sink.preedit) s->sink.preedit(s->sink.user, "", 0);
+    if (s->sink.candidates) s->sink.candidates(s->sink.user, 0);
+}
+
+void hunmin_state_focus_in(hunmin_state *s) {
+    if (!s) return;
+    if (s->legacy_suggest) {
+        hunmin_suggest_state_restore(s->ctx, s->legacy_suggest);
+        hunmin_suggest_state_free(s->legacy_suggest);
+        s->legacy_suggest = NULL;
+    } else if (s->ctx) {
+        hunmin_suggest_cancel(s->ctx);
+    }
+    emit_preedit(s);
+    if (s->sink.candidates)
+        s->sink.candidates(s->sink.user, hunmin_state_candidates_open(s));
 }
 
 int hunmin_state_candidates_open(const hunmin_state *s) {

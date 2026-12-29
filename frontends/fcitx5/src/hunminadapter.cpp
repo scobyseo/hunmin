@@ -456,6 +456,10 @@ public:
             hunmin_candidate_frontend_free(cand_);
             cand_ = nullptr;
         }
+        if (legacySuggest_) {
+            hunmin_suggest_state_free(legacySuggest_);
+            legacySuggest_ = nullptr;
+        }
         if (preedit_) hunmin_buffered_preedit_free(preedit_);
         hunmin_conversion_free(conversion_);
     }
@@ -972,6 +976,7 @@ public:
     }
 
     void reset() {
+        clearLegacySuggestSnapshot();
         cancelConversion();
         candidateStillActive_ = 0;
         if (preedit_) hunmin_buffered_preedit_reset(preedit_);
@@ -979,9 +984,57 @@ public:
         updateUI();
     }
 
-    /* FE23 focus change: settle the open round with the observed delivered word,
-     * close the view, clear the context ring, then reset the layer. */
+    /* FE23 temporary focus/app switch: keep the layer, its #509 BackSpace
+     * snapshot stack, conversion/candidate/round and context state for this
+     * InputContext; clear only the published presentation so fcitx5 core's
+     * focus-out path has no client preedit to commit and the unfocused editor
+     * shows no stale overlay. The matching focusResume republishes it. */
+    void focusSuspend() {
+        if (legacySuggest_) {
+            hunmin_suggest_state_free(legacySuggest_);
+            legacySuggest_ = nullptr;
+        }
+        if (preedit_ && engine_) {
+            legacySuggest_ = hunmin_suggest_state_save(engine_->ctx());
+        }
+        ic_->inputPanel().setClientPreedit(Text());
+        ic_->inputPanel().setPreedit(Text());
+        ic_->inputPanel().setCandidateList(nullptr);
+#ifndef HUNMIN_FCITX_CANDIDATE_COMMENT
+        ic_->inputPanel().setAuxDown(Text());
+#endif
+        ic_->updatePreedit();
+        ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
+    }
+
+    void focusResume() {
+        if (!preedit_) return;
+        if (engine_) {
+            if (legacySuggest_) {
+                hunmin_suggest_state_restore(engine_->ctx(), legacySuggest_);
+                hunmin_suggest_state_free(legacySuggest_);
+                legacySuggest_ = nullptr;
+            } else {
+                hunmin_suggest_cancel(engine_->ctx());
+            }
+        }
+        if (hunmin_candidate_view_count(hunmin_candidate_frontend_view(cand_)) > 0)
+            updateCandidateList();
+        updateUI();
+    }
+
+    void clearLegacySuggestSnapshot() {
+        if (legacySuggest_) {
+            hunmin_suggest_state_free(legacySuggest_);
+            legacySuggest_ = nullptr;
+        }
+    }
+
+    /* Explicit reset/deactivate: settle the open round with the observed
+     * delivered word, close the view, clear the context ring, then reset the
+     * layer. (FE23 explicit teardown; temporary focus loss uses focusSuspend.) */
     void focusChange() {
+        clearLegacySuggestSnapshot();
         if (!preedit_) { hunmin_candidate_frontend_reset_local(cand_); updateUI(); return; }
         if (conversionActive()) finishConversion();
         const char *flushed = hunmin_buffered_preedit_commit_word(preedit_);
@@ -1083,7 +1136,13 @@ private:
             bool useClient = ic_->capabilityFlags().test(CapabilityFlag::Preedit);
             Text text;
             if (!shown.empty()) {
-                text.append(shown);
+                /* FE23: mark the client preedit DontCommit so
+                 * fcitx5 core does not commit it on focus-out before this
+                 * adapter can preserve the same editor's composing work;
+                 * focusSuspend clears the presentation and focusResume
+                 * publishes it again on return. */
+                text.append(shown, useClient ? TextFormatFlag::DontCommit
+                                             : TextFormatFlag::NoFlag);
                 text.setCursor(static_cast<int>(shown.size()));
             }
             /* An empty Text clears the slot, so one call covers both cases. */
@@ -1123,6 +1182,7 @@ private:
     HunminAdapter *engine_;
     InputContext *ic_;
     hunmin_buffered_preedit *preedit_ = nullptr;
+    hunmin_suggest_state *legacySuggest_ = nullptr;
     int policy_ = -1; /* HUNMIN_COMMIT_*, the policy preedit_ was built with */
     std::string layout_;
     hunmin_candidate_frontend *cand_ = nullptr;
@@ -1341,7 +1401,10 @@ HunminAdapter::HunminAdapter(Instance *instance) : instance_(instance), factory_
 void HunminAdapter::activate(const InputMethodEntry &entry, InputContextEvent &event) {
     (void)warmCandidates(layoutFor(entry));
     if (auto *state = event.inputContext()->propertyFor(&factory_)) {
-        state->reset();
+        if (event.type() == EventType::InputContextFocusIn)
+            state->focusResume(); // temporary focus return: keep preserved work
+        else
+            state->reset(); // switching to this IM is an explicit fresh start
     }
 #ifdef HUNMIN_SUGGESTION_RECORD
     const bool secure = event.inputContext() &&
@@ -1391,7 +1454,26 @@ void HunminAdapter::applyCandidateSettings() {
     (void)warmCandidates("");
 }
 
-void HunminAdapter::deactivate(const InputMethodEntry &entry, InputContextEvent &event) { reset(entry, event); }
+void HunminAdapter::deactivate(const InputMethodEntry &entry, InputContextEvent &event) {
+    if (event.type() != EventType::InputContextFocusOut) {
+        reset(entry, event); // explicit IM switch/deactivation keeps flush+reset
+        return;
+    }
+#ifdef HUNMIN_SUGGESTION_RECORD
+    const bool secure = event.inputContext() &&
+        hunmin_editor_hint_should_bypass_engine(
+            editorHintForCapabilities(event.inputContext()->capabilityFlags()));
+    if (!secure) {
+        hunmin_suggestion_frontend_set_secure(0);
+        HUNMIN_FCITX_SUGGESTION_TIMER_SYNC(instance_, hunmin_suggestion_frontend_enabled());
+    } else {
+        HUNMIN_FCITX_SUGGESTION_TIMER_SYNC(instance_, false);
+    }
+#endif
+    if (auto *state = event.inputContext()->propertyFor(&factory_)) {
+        state->focusSuspend(); // temporary focus/app switch: retain per-IC state
+    }
+}
 
 void HunminAdapter::keyEvent(const InputMethodEntry &entry, KeyEvent &keyEvent) {
     if (keyEvent.isRelease()) {

@@ -519,6 +519,73 @@ void scheduleEvent(Instance *instance) {
             }
         }
 
+        /* FE23 temporary focus/app switch: each InputContext keeps its own
+         * composition/snapshot/candidate state; another context's typing is
+         * isolated, and return continues with BackSpace/candidate choice. */
+        {
+            RawConfig raw;
+            raw.setValueByPath("HangulLayout", "dubeolsik");
+            raw.setValueByPath("HanjaKey", "F9");
+            hunmin->setConfig(raw);
+
+            auto aUuid = testfrontend->call<ITestFrontend::createInputContext>("fe23d1a");
+            auto *aic = instance->inputContextManager().findByUUID(aUuid);
+            FCITX_ASSERT(aic);
+            FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(aUuid, Key("Control+space"), false));
+            FCITX_ASSERT(instance->inputMethod(aic) == "hunmin");
+            press(aUuid, Key("r"));
+            press(aUuid, Key("k")); /* 가 composing */
+            FCITX_ASSERT(aic->inputPanel().preedit().toString() == "\uac00");
+
+            auto bUuid = testfrontend->call<ITestFrontend::createInputContext>("fe23d1b");
+            auto *bic = instance->inputContextManager().findByUUID(bUuid);
+            FCITX_ASSERT(bic);
+            FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(bUuid, Key("Control+space"), false));
+            FCITX_ASSERT(instance->inputMethod(bic) == "hunmin");
+            FCITX_ASSERT(bic->inputPanel().preedit().toString().empty())
+                << "new editor gets fresh state";
+            press(bUuid, Key("r"));
+            press(bUuid, Key("k")); /* B also composes 가, isolated */
+            FCITX_ASSERT(bic->inputPanel().preedit().toString() == "\uac00");
+            FCITX_ASSERT(aic->inputPanel().preedit().toString().empty())
+                << "unfocused editor's published preedit cleared, not committed";
+
+            /* Return to A: BackSpace pops the preserved snapshot to ㄱ, then k
+             * continues back to 가 and space commits once. */
+            press(aUuid, Key("BackSpace"));
+            FCITX_ASSERT(aic->inputPanel().preedit().toString() == "\u3131");
+            press(aUuid, Key("k"));
+            FCITX_ASSERT(aic->inputPanel().preedit().toString() == "\uac00");
+            testfrontend->call<ITestFrontend::pushCommitExpectation>("\uac00");
+            press(aUuid, Key("space"), false);
+
+            /* Candidate state survives a switch away and return. */
+            auto cUuid = testfrontend->call<ITestFrontend::createInputContext>("fe23d1c");
+            auto *cic = instance->inputContextManager().findByUUID(cUuid);
+            FCITX_ASSERT(cic);
+            FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(cUuid, Key("Control+space"), false));
+            FCITX_ASSERT(instance->inputMethod(cic) == "hunmin");
+            press(cUuid, Key("r"));
+            press(cUuid, Key("k"));
+            press(cUuid, Key(FcitxKey_F9));
+            auto list = cic->inputPanel().candidateList();
+            FCITX_ASSERT(list && list->size() > 1);
+
+            auto dUuid = testfrontend->call<ITestFrontend::createInputContext>("fe23d1d");
+            FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(dUuid, Key("Control+space"), false));
+            FCITX_ASSERT(cic->inputPanel().candidateList() == nullptr)
+                << "candidate window hidden while unfocused";
+            FCITX_ASSERT(cic->inputPanel().preedit().toString().empty());
+
+            press(cUuid, Key(FcitxKey_Down)); /* returns focus and moves preserved list */
+            auto list2 = cic->inputPanel().candidateList();
+            FCITX_ASSERT(list2 && list2->size() > 1);
+            FCITX_ASSERT(list2->cursorIndex() == 1) << "preserved candidate cursor moved to 1";
+            const std::string chosen = list2->candidate(1).text().toString();
+            testfrontend->call<ITestFrontend::pushCommitExpectation>(chosen);
+            press(cUuid, Key(FcitxKey_Return));
+        }
+
         instance->deactivate();
     });
 

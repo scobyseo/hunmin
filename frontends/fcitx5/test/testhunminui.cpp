@@ -1051,6 +1051,60 @@ void scheduleEvent(Instance *instance) {
             FCITX_ASSERT(panelOf(m2Ic).toString().empty());
         }
 
+        /* FE23 temporary focus/app switch: preserve each InputContext's
+         * composition, BackSpace snapshot stack and candidate flow; another
+         * context stays isolated; return continues with BackSpace/candidate. */
+        {
+            auto aUuid = tf->call<ITestFrontend::createInputContext>("fe23d2a");
+            auto *aic = instance->inputContextManager().findByUUID(aUuid);
+            FCITX_ASSERT(aic);
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(aUuid, Key("Control+space"), false));
+            FCITX_ASSERT(instance->inputMethod(aic) == "hunmin");
+            tap(aUuid, Key("k"));
+            tap(aUuid, Key("f"));
+            FCITX_ASSERT(panelOf(aic).toString() == "\uac00");
+
+            auto bUuid = tf->call<ITestFrontend::createInputContext>("fe23d2b");
+            auto *bic = instance->inputContextManager().findByUUID(bUuid);
+            FCITX_ASSERT(bic);
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(bUuid, Key("Control+space"), false));
+            FCITX_ASSERT(instance->inputMethod(bic) == "hunmin");
+            FCITX_ASSERT(panelOf(bic).toString().empty()) << "fresh context starts empty";
+            tap(bUuid, Key("k"));
+            tap(bUuid, Key("f"));
+            FCITX_ASSERT(panelOf(bic).toString() == "\uac00");
+            FCITX_ASSERT(panelOf(aic).toString().empty())
+                << "unfocused context's preedit cleared, never committed";
+
+            /* Return to A: snapshot BackSpace from 가 to ㄱ, then f back to 가. */
+            tap(aUuid, Key("BackSpace"));
+            FCITX_ASSERT(panelOf(aic).toString() == "\u3131")
+                << "BackSpace popped the preserved snapshot";
+            tap(aUuid, Key("f"));
+            FCITX_ASSERT(panelOf(aic).toString() == "\uac00");
+
+            /* Candidate window survives focus switch and still selects. */
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(aUuid, Key(FcitxKey_F9), false));
+            FCITX_ASSERT(aic->inputPanel().candidateList() && aic->inputPanel().candidateList()->size() > 1);
+            auto cUuid = tf->call<ITestFrontend::createInputContext>("fe23d2c");
+            auto *cic = instance->inputContextManager().findByUUID(cUuid);
+            FCITX_ASSERT(cic);
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(cUuid, Key("Control+space"), false));
+            FCITX_ASSERT(instance->inputMethod(cic) == "hunmin");
+            tap(cUuid, Key("k"));
+            FCITX_ASSERT(aic->inputPanel().candidateList() == nullptr)
+                << "candidate window hidden while the other context is active";
+            FCITX_ASSERT(panelOf(aic).toString().empty());
+
+            tap(aUuid, Key(FcitxKey_Down)); /* refocuses A and moves preserved list */
+            auto list = aic->inputPanel().candidateList();
+            FCITX_ASSERT(list && list->size() > 1);
+            FCITX_ASSERT(list->cursorIndex() == 1) << "preserved candidate cursor moved to 1";
+            const std::string chosen = list->candidate(1).text().toString();
+            tf->call<ITestFrontend::pushCommitExpectation>(chosen);
+            tap(aUuid, Key(FcitxKey_Return));
+        }
+
         instance->deactivate();
     });
 
