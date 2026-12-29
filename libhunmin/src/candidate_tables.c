@@ -59,6 +59,14 @@ static sug_list g_list;
 
 #define SUG_MAX 512
 
+struct hunmin_suggest_state {
+    sug_item *items;
+    int n;
+    char *session_buf;
+    int session_len;
+    int session_active;
+};
+
 static char *dupn(const char *s) {
     size_t n = strlen(s ? s : "") + 1;
     char *p = malloc(n);
@@ -724,6 +732,63 @@ static int reverse_matches(const sug_table *t, const char *hanja, sug_kind kind,
         if (!dup) added += push(kind, reading, t->v[i].detail, consumed);
     }
     return added;
+}
+
+hunmin_suggest_state *hunmin_suggest_state_save(hunmin_ctx *ctx) {
+    if (!ctx) return NULL;
+    hunmin_suggest_state *st = (hunmin_suggest_state *)calloc(1, sizeof *st);
+    if (!st) return NULL;
+    if (g_list.n > 0 && g_list.v) {
+        st->items = (sug_item *)malloc((size_t)g_list.n * sizeof *st->items);
+        if (!st->items) {
+            free(st);
+            return NULL;
+        }
+        memcpy(st->items, g_list.v, (size_t)g_list.n * sizeof *st->items);
+        st->n = g_list.n;
+    }
+    if (g_session.buf) {
+        st->session_buf = dupn(g_session.buf);
+        if (!st->session_buf) {
+            free(st->items);
+            free(st);
+            return NULL;
+        }
+        st->session_len = g_session.len;
+        st->session_active = g_session.active;
+    }
+    return st;
+}
+
+int hunmin_suggest_state_restore(hunmin_ctx *ctx, const hunmin_suggest_state *state) {
+    if (!ctx || !state) return 0;
+    free(g_list.v);
+    g_list.v = NULL;
+    g_list.n = 0;
+    g_list.cap = 0;
+    if (state->n > 0 && state->items) {
+        g_list.v = (sug_item *)malloc((size_t)state->n * sizeof *g_list.v);
+        if (!g_list.v) return 0;
+        memcpy(g_list.v, state->items, (size_t)state->n * sizeof *g_list.v);
+        g_list.n = state->n;
+        g_list.cap = state->n;
+    }
+    free(g_session.buf);
+    memset(&g_session, 0, sizeof g_session);
+    if (state->session_buf) {
+        g_session.buf = dupn(state->session_buf);
+        if (!g_session.buf) return 0;
+        g_session.len = state->session_len;
+        g_session.active = state->session_active;
+    }
+    return 1;
+}
+
+void hunmin_suggest_state_free(hunmin_suggest_state *state) {
+    if (!state) return;
+    free(state->items);
+    free(state->session_buf);
+    free(state);
 }
 
 int hunmin_suggest_reverse(hunmin_ctx *ctx, const char *hanja) {

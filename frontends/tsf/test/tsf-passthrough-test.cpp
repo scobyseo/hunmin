@@ -202,7 +202,7 @@ TEST_F(PassthroughBoundaryTest, FocusSwitchWithinTheSameDocumentStillReAdopts) {
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): switching to another document/app keeps
+/* FE23 (#518): switching to another document/app keeps
  * the first document's layer and BackSpace snapshot history; the other document
  * gets fresh isolated state, and returning continues A with typing/BackSpace. */
 TEST_F(PassthroughBoundaryTest, DifferentDocumentSwitchRetainsAForReturnContinuation) {
@@ -244,7 +244,223 @@ TEST_F(PassthroughBoundaryTest, DifferentDocumentSwitchRetainsAForReturnContinua
     EXPECT_TRUE(sEat);
     EXPECT_EQ(Snap().display, utf8Of("간"));
     EXPECT_EQ(ctx->compositionEnds, aEnds) << "A's composition was never ended/recreated by the switch";
+    EXPECT_EQ(ctxB->doc, bDisplay) << "returning to A left B's document untouched";
 
+    /* Candidate choice and boundary/commit are also continuable after return. */
+    Key(VK_HANJA);
+    ASSERT_TRUE(Snap().candActive);
+    ASSERT_GT(Snap().candCount, 1);
+    const std::string chosen(hunmin_suggest_text(Snap().ctx, 1));
+    ASSERT_FALSE(chosen.empty());
+    Key((WPARAM)'2'); /* choose candidate 1 in A's restored list */
+    const std::wstring chosenWide = utf8Of(chosen.c_str());
+    EXPECT_EQ(ctx->doc, chosenWide) << "A's own candidate committed, not B's";
+    BOOL rEat = FALSE, kEat = FALSE;
+    Key((WPARAM)'R', &rEat);
+    Key((WPARAM)'K', &kEat);
+    EXPECT_TRUE(rEat);
+    EXPECT_TRUE(kEat);
+    BOOL spaceEat = FALSE;
+    Key(VK_SPACE, &spaceEat);
+    EXPECT_FALSE(spaceEat) << "space is the boundary key passed to the app";
+    EXPECT_EQ(ctx->doc, chosenWide + utf8Of("가")) << "Boundary/commit delivered the next word once";
+    EXPECT_FALSE(Snap().candActive);
+
+    tm->SetFocus(nullptr);
+    dmB->Release();
+    ctxB->Release();
+    Teardown();
+}
+
+/* FE23: returning to the same document through a different top context
+ * reconciles the restored state immediately (old composition detached with
+ * same-document view handling, current context adopted) instead of leaving a
+ * stale lastCtx for the next key to trip over. */
+TEST_F(PassthroughBoundaryTest, ReturnViaDifferentTopContextOfSameDocumentReconciles) {
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin();
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    Type("rk"); /* 가 composing in the original view */
+    ASSERT_EQ(Snap().display, utf8Of("가"));
+    const int endsBefore = ctx->compositionEnds;
+
+    tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+
+    /* A is parked; return to document dm through a second top context. */
+    tsfmock::MockContext *view = new tsfmock::MockContext();
+    view->docMgr = dm;
+    dm->SetTopContext(view);
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    EXPECT_EQ(ctx->compositionEnds, endsBefore + 1)
+        << "same-document view handling detaches the old view's composition on restore";
+    EXPECT_EQ(Snap().display, std::wstring()) << "old composition was not left stale on the new view";
+
+    BOOL testEat = TRUE, downEat = TRUE;
+    svc->OnTestKeyDown(view, 'S', 0, &testEat);
+    svc->OnKeyDown(view, 'S', 0, &downEat);
+    EXPECT_TRUE(testEat);
+    EXPECT_TRUE(downEat);
+    EXPECT_EQ(Snap().display, utf8Of("ㄴ")) << "new view starts from a clean composing state";
+    dm->SetTopContext(ctx);
+    tm->SetFocus(nullptr);
+    view->Release();
+    dmB->Release();
+    ctxB->Release();
+    Teardown();
+}
+
+/* FE23: closing/destroying a document disposes its active or parked state:
+ * parked compositions are ended and returning to the document starts fresh
+ * instead of restoring dead state. */
+TEST_F(PassthroughBoundaryTest, UninitDocumentMgrDisposesActiveAndParkedState) {
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin();
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    Type("rk");
+    ASSERT_EQ(Snap().display, utf8Of("가"));
+    const int activeEnds = ctx->compositionEnds;
+    svc->OnUninitDocumentMgr(dm);
+    EXPECT_EQ(ctx->compositionEnds, activeEnds + 1) << "active composition ended on document close";
+    EXPECT_EQ(Snap().composition, nullptr);
+    EXPECT_TRUE(Snap().display.empty());
+    /* The next focused key creates a fresh state for the next document. */
+    BOOL testEat = FALSE, downEat = FALSE;
+    svc->OnTestKeyDown(ctx, 'S', 0, &testEat);
+    svc->OnKeyDown(ctx, 'S', 0, &downEat);
+    EXPECT_TRUE(testEat);
+    EXPECT_TRUE(downEat);
+    EXPECT_EQ(Snap().display, utf8Of("ㄴ"));
+    Teardown();
+
+    /* Parked document: close A while B is active. */
+    Begin();
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    Type("rk");
+    ASSERT_EQ(Snap().display, utf8Of("가"));
+    const int parkedEnds = ctx->compositionEnds;
+    tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+    svc->OnUninitDocumentMgr(dm);
+    EXPECT_EQ(ctx->compositionEnds, parkedEnds + 1) << "parked composition ended on document close";
+    /* Returning to the closed document's manager cannot restore the old word. */
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    EXPECT_TRUE(Snap().display.empty()) << "closed document state was disposed, not restored";
+    BOOL t2 = FALSE, d2 = FALSE;
+    svc->OnTestKeyDown(ctx, 'S', 0, &t2);
+    svc->OnKeyDown(ctx, 'S', 0, &d2);
+    EXPECT_TRUE(t2);
+    EXPECT_TRUE(d2);
+    EXPECT_EQ(Snap().display, utf8Of("ㄴ"));
+    tm->SetFocus(nullptr);
+    dmB->Release();
+    ctxB->Release();
+    Teardown();
+}
+
+/* FE23: a host termination of a parked document's composition is routed to
+ * that document; it must not mutate the active document, and returning to the
+ * parked document must recover its own fused copy instead of a dead pointer. */
+TEST_F(PassthroughBoundaryTest, ParkedCompositionTerminationIsIsolatedAndRecovered) {
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin();
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    Type("rk");
+    ASSERT_EQ(Snap().display, utf8Of("가"));
+    ITfComposition *compA = Snap().composition;
+    ASSERT_NE(compA, nullptr);
+
+    tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+    BOOL bTest = FALSE, bDown = FALSE;
+    svc->OnTestKeyDown(ctxB, 'D', 0, &bTest);
+    svc->OnKeyDown(ctxB, 'D', 0, &bDown);
+    ASSERT_TRUE(bTest);
+    ASSERT_TRUE(bDown);
+    const std::wstring bDisplay = Snap().display;
+    const std::wstring bDoc = ctxB->doc;
+    ITfComposition *compB = Snap().composition;
+    ASSERT_NE(compB, nullptr);
+    ASSERT_FALSE(bDoc.empty());
+
+    /* The host terminates A's parked composition while B is active. */
+    ctx->HostTerminateComposition();
+    svc->OnCompositionTerminated(tsfmock::MockContext::kCookie, compA);
+    EXPECT_EQ(Snap().display, bDisplay) << "B's composition display untouched";
+    EXPECT_EQ(ctxB->doc, bDoc) << "B's document untouched";
+    EXPECT_EQ(Snap().composition, compB) << "B's live composition untouched";
+    EXPECT_TRUE(ctxB->compositionActive);
+
+    /* Return to A: its dead composition is not restored; its fused copy is
+     * re-adopted so the next key replaces it instead of appending. */
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    EXPECT_EQ(Snap().composition, nullptr);
+    EXPECT_EQ(Snap().display, utf8Of("가"));
+    BOOL aTest = FALSE, aDown = FALSE;
+    svc->OnTestKeyDown(ctx, 'S', 0, &aTest);
+    svc->OnKeyDown(ctx, 'S', 0, &aDown);
+    EXPECT_TRUE(aTest);
+    EXPECT_TRUE(aDown);
+    EXPECT_EQ(ctx->doc, Snap().display)
+        << "recovered A composition replaces its host-fused copy";
+    tm->SetFocus(nullptr);
+    dmB->Release();
+    ctxB->Release();
+    Teardown();
+}
+
+/* FE23: Hanja candidate state is per-document; B's Hanja activity cannot
+ * overwrite A's preserved candidate list/session. */
+TEST_F(PassthroughBoundaryTest, HanjaCandidateListIsIsolatedAcrossDocuments) {
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin("dubeolsik");
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    Type("rk"); /* 가 */
+    Key(VK_HANJA);
+    ASSERT_TRUE(Snap().candActive);
+    ASSERT_GT(Snap().candCount, 1);
+    const int aCount = Snap().candCount;
+    const std::string aCandidate1(hunmin_suggest_text(Snap().ctx, 1));
+    ASSERT_FALSE(aCandidate1.empty());
+
+    tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+    BOOL t = FALSE, d = FALSE;
+    svc->OnTestKeyDown(ctxB, 'T', 0, &t);
+    svc->OnKeyDown(ctxB, 'T', 0, &d);
+    svc->OnTestKeyDown(ctxB, 'K', 0, &t);
+    svc->OnKeyDown(ctxB, 'K', 0, &d);
+    EXPECT_EQ(Snap().display, utf8Of("사"));
+    BOOL ht = FALSE, hd = FALSE;
+    svc->OnTestKeyDown(ctxB, VK_HANJA, 0, &ht);
+    svc->OnKeyDown(ctxB, VK_HANJA, 0, &hd);
+    ASSERT_TRUE(ht);
+    ASSERT_TRUE(hd);
+    ASSERT_TRUE(Snap().candActive);
+    const std::string bCandidate1(hunmin_suggest_text(Snap().ctx, 1));
+    ASSERT_FALSE(bCandidate1.empty());
+    ASSERT_NE(aCandidate1, bCandidate1);
+
+    /* Return to A: its own list/session is restored and its candidate commits. */
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    ASSERT_TRUE(Snap().candActive);
+    EXPECT_EQ(Snap().candCount, aCount);
+    EXPECT_EQ(std::string(hunmin_suggest_text(Snap().ctx, 1)), aCandidate1);
+    Key((WPARAM)'2');
+    EXPECT_EQ(ctx->doc, utf8Of(aCandidate1.c_str()))
+        << "A committed its own preserved Hanja candidate, not B's";
     tm->SetFocus(nullptr);
     dmB->Release();
     ctxB->Release();
@@ -303,9 +519,9 @@ TEST_F(PassthroughBoundaryTest, KeysForAnUnfocusedDocumentPassThroughAndAreNotBu
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): temporary keystroke focus loss (another
+/* FE23 (#518): temporary keystroke focus loss (another
  * app/window) keeps the same editor's word, composition and snapshot history;
- * keys while unfocused still pass through (TSF20), and the same editor's return
+ * keys while unfocused still pass through (FE23), and the same editor's return
  * continues with typing/BackSpace. */
 TEST_F(PassthroughBoundaryTest, KeystrokeFocusLossRetainsInFlightWordForReturn) {
     _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
@@ -350,10 +566,9 @@ TEST_F(PassthroughBoundaryTest, KeystrokeFocusLossRetainsInFlightWordForReturn) 
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): thread-manager null focus loss (a
- * temporary window switch) retains the same editor's word and is idempotent
- * with the key-sink OnSetFocus(FALSE) path; unfocused keys still pass through
- * untouched (TSF20). */
+/* FE23: thread-manager null focus loss (a temporary window switch) retains
+ * the same editor's word and is idempotent with the key-sink OnSetFocus(FALSE)
+ * path; unfocused keys still pass through untouched. */
 TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossRetainsInFlightWordWithoutWriting) {
     _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
     Begin();
@@ -364,11 +579,12 @@ TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossRetainsInFlightWordWithout
     const int endsBefore = ctx->compositionEnds;
     const size_t insertsBefore = ctx->insertions.size();
     const std::wstring docBefore = ctx->doc;
+    const ITfComposition *compositionBefore = Snap().composition;
+    ASSERT_NE(compositionBefore, nullptr);
 
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
     EXPECT_EQ(Snap().display, utf8Of("가")) << "the in-flight word survives temporary focus loss";
-    EXPECT_EQ(Snap().composition, static_cast<ITfComposition *>(nullptr) == Snap().composition ? nullptr : Snap().composition);
-    EXPECT_NE(Snap().composition, nullptr);
+    EXPECT_EQ(Snap().composition, compositionBefore);
     EXPECT_EQ(ctx->compositionEnds, endsBefore) << "the live composition is not ended";
     EXPECT_TRUE(ctx->compositionActive);
     EXPECT_EQ(ctx->doc, docBefore) << "focus loss writes nothing";
@@ -381,7 +597,7 @@ TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossRetainsInFlightWordWithout
     EXPECT_EQ(ctx->doc, docBefore);
     EXPECT_EQ(ctx->insertions.size(), insertsBefore);
 
-    /* While the thread manager reports no focused document, TSF20 keys still
+    /* While the thread manager reports no focused document, FE23 keys still
      * pass through untouched and do not alter the preserved layer. */
     ASSERT_EQ(tm->SetFocus(nullptr), S_OK);
     for (WPARAM vk : {WPARAM('H'), WPARAM('F')}) {
@@ -399,8 +615,8 @@ TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossRetainsInFlightWordWithout
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): after a null focus loss, returning to the
- * SAME context continues the preserved word and composition. */
+/* FE23: after a null focus loss, returning to the SAME context continues the
+ * preserved word and composition. */
 TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossThenSameContextContinuesComposition) {
     _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
     Begin();
@@ -430,10 +646,9 @@ TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossThenSameContextContinuesCo
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): a host-fused note belongs to the same
- * editor's in-flight state and survives a temporary app/window switch, so a
- * same-context return re-adopts and replaces the fused copy instead of
- * duplicating it. */
+/* FE23: a host-fused note belongs to the same editor's in-flight state and
+ * survives a temporary app/window switch, so a same-context return re-adopts
+ * and replaces the fused copy instead of duplicating it. */
 TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossRetainsFusedNoteOnSameContextReturn) {
     _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
     Begin();

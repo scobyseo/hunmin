@@ -579,6 +579,12 @@ public:
             top_->AddRef();
         return S_OK;
     }
+    /* Tier-F1 seam: model a document viewed through a different top context. */
+    void SetTopContext(MockContext *top) {
+        top_ = top;
+        if (top_)
+            top_->docMgr = this;
+    }
     STDMETHOD(QueryInterface)(REFIID riid, void **ppv) override {
         if (!ppv)
             return E_INVALIDARG;

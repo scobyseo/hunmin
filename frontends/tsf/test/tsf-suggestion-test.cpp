@@ -1022,9 +1022,9 @@ TEST_F(SuggestionTest, BackspaceDeleteAllRetypedWithObservedEmptyFinalWord) {
 }
 
 /* 7. FE23 context switch: same document keeps the ring even with a live
- * composition (detach preserving context, no ComposeReset); different document
- * detaches with ring insertion suppressed and clears the ring so old context
- * never influences the new document. */
+ * composition (detach preserving context, no ComposeReset); a different
+ * document gets fresh isolated state so old context never influences it, while
+ * the old document remains parked for its own return. */
 TEST_F(SuggestionTest, SameDocumentContextSwitchKeepsRingDifferentClears) {
     BeginSug("sin3-p2-basic");
     /* baseline score for 가다 with an empty ring */
@@ -1073,6 +1073,7 @@ TEST_F(SuggestionTest, SameDocumentContextSwitchKeepsRingDifferentClears) {
     /* Different document manager: old context must not affect the next offer. */
     tsfmock::MockContext *ctx2b = new tsfmock::MockContext();
     tsfmock::MockDocumentMgr *dm2 = new tsfmock::MockDocumentMgr(ctx2b);
+    ASSERT_EQ(tm->SetFocus(dm2), S_OK);
     svc->OnSetFocus(dm2, nullptr);
     BOOL eat2 = FALSE;
     svc->OnTestKeyDown(ctx2b, 'K', 0, &eat2);
@@ -1249,9 +1250,9 @@ TEST_F(SuggestionTest, AutoswitchBoundaryOutcomeAndToggleModeCoreOrdering) {
     Teardown();
 }
 
-/* 10. FE23 2026-12-29 amendment (#518): temporary focus loss defers a queued
- * interim candidate drain; returning to the same editor completes it as the
- * selected delivery (kept), instead of cancelling it into UNKNOWN. */
+/* 10. FE23: temporary focus loss defers a queued interim candidate drain;
+ * returning to the same editor completes it as the selected delivery (kept),
+ * instead of cancelling it into UNKNOWN. */
 TEST_F(SuggestionTest, FocusLossRetainsSelectedPendingAndDrainsOnReturn) {
     BeginSug("sin3-p2-basic", true);
     TypeSug("k");
@@ -1314,6 +1315,7 @@ TEST_F(SuggestionTest, QueuedInterimCandidateDrainCancelledOnLifecyclePaths) {
     {
         tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
         tsfmock::MockDocumentMgr *dm2 = new tsfmock::MockDocumentMgr(ctx2);
+        ASSERT_EQ(tm->SetFocus(dm2), S_OK);
         svc->OnSetFocus(dm2, nullptr);
         Flush();
         EXPECT_EQ(utf8(ctrl_.doc()), before) << "different-document switch parks the queued candidate drain";
@@ -1327,6 +1329,7 @@ TEST_F(SuggestionTest, QueuedInterimCandidateDrainCancelledOnLifecyclePaths) {
         }
 #endif
         // Returning to the first document restores and completes the drain.
+        ASSERT_EQ(tm->SetFocus(dm), S_OK);
         svc->OnSetFocus(dm, nullptr);
         Flush();
         EXPECT_NE(utf8(ctrl_.doc()), before) << "preserved drain completes on return";
@@ -1358,6 +1361,34 @@ TEST_F(SuggestionTest, QueuedInterimCandidateDrainCancelledOnLifecyclePaths) {
         EXPECT_TRUE(r0->has_sd) << "sd preserved before shared session shutdown";
     }
 #endif
+    Teardown();
+
+    /* Parked document: switching away preserves the queued drain; explicit
+     * Deactivate then cancels it and settles UNKNOWN preserving sd. */
+    before = queueDrain();
+    {
+        tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
+        tsfmock::MockDocumentMgr *dm2 = new tsfmock::MockDocumentMgr(ctx2);
+        ASSERT_EQ(tm->SetFocus(dm2), S_OK);
+        svc->OnSetFocus(dm2, nullptr);
+        svc->Deactivate();
+        Flush();
+        EXPECT_EQ(utf8(ctrl_.doc()), before)
+            << "Deactivate cancelled the parked queued candidate drain";
+#ifdef HUNMIN_SUGGESTION_RECORD
+        {
+            RingView r = ReadRing();
+            ASSERT_TRUE(r.ok);
+            const hunmin_suggestion_record *r0 = LatestRank(r, 0);
+            ASSERT_NE(r0, nullptr);
+            EXPECT_STREQ("unknown", r0->oc);
+            EXPECT_TRUE(r0->has_sd);
+        }
+#endif
+        tm->SetFocus(nullptr);
+        ctx2->Release();
+        dm2->Release();
+    }
     Teardown();
 }
 
@@ -2283,10 +2314,9 @@ TEST_F(SuggestionTest, QueuedCandidateBackspaceUndoneDiscardsPending) {
 #endif
 }
 
-/* 19. FE23 2026-12-29 amendment (#518): null thread-manager focus loss
- * (temporary window switch) keeps the in-flight word, composition, suggestion
- * and pending FE25 round; repeated focus loss is a no-op, and the same context
- * can continue/choose on return. */
+/* 19. FE23: null thread-manager focus loss (temporary window switch) keeps
+ * the in-flight word, composition, suggestion and pending FE25 round; repeated
+ * focus loss is a no-op, and the same context can continue/choose on return. */
 TEST_F(SuggestionTest, NullThreadFocusLossRetainsSuggestionAndCompositionForReturn) {
     BeginSug("sin3-p2-basic");
     TypeSug("kfh");
@@ -2343,9 +2373,9 @@ TEST_F(SuggestionTest, NullThreadFocusLossRetainsSuggestionAndCompositionForRetu
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): a live Hanja candidate window/session is
- * candidate state too; temporary focus loss preserves it and the composition,
- * and the same context can continue after return. */
+/* FE23: a live Hanja candidate window/session is candidate state too;
+ * temporary focus loss preserves it and the composition, and the same context
+ * can continue after return. */
 TEST_F(SuggestionTest, NullThreadFocusLossRetainsHanjaCandidateWindow) {
     _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
     BeginSug("sin3-p2-basic");
@@ -2375,10 +2405,11 @@ TEST_F(SuggestionTest, NullThreadFocusLossRetainsHanjaCandidateWindow) {
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): a deferred mixed pass belongs to the same
- * editor and survives temporary focus loss; returning and polling keeps the
- * composing word intact. */
-TEST_F(SuggestionTest, NullThreadFocusLossRetainsPendingMixedWorkForReturn) {
+/* FE23: a deferred mixed pass is parked during temporary focus loss (no
+ * publish/mutation while unfocused) and preserved across return: after focus
+ * returns, polling publishes the mixed candidate into the same editor. */
+TEST_F(SuggestionTest, NullThreadFocusLossParksMixedWorkQuietlyAndPublishesOnReturn) {
+    const char *kSampleEun = "sample\xEC\x9D\x80";
     _putenv_s("HUNMIN_TSF_AUTOSWITCH", "1");
     _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
     _putenv_s("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", "8");
@@ -2391,16 +2422,36 @@ TEST_F(SuggestionTest, NullThreadFocusLossRetainsPendingMixedWorkForReturn) {
     TypeSug("samplejgs");
     const HunminTsfSnapshot before = Snap();
     ASSERT_FALSE(before.display.empty());
+
     ASSERT_EQ(tm->SetFocus(nullptr), S_OK);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
-    EXPECT_EQ(Snap().display, before.display);
-    ASSERT_EQ(tm->SetFocus(dm), S_OK);
-    svc->OnSetFocus(dm, nullptr);
+    const std::vector<std::string> rowsBefore = Snap().suggestRows;
+    const bool activeBefore = Snap().suggestActive;
+    /* Poll while unfocused: no mixed publication or candidate mutation. */
     for (int i = 0; i < 40; ++i) {
         Flush();
         Sleep(5);
-        EXPECT_EQ(Snap().display, before.display) << "preserved display changed at poll " << i;
+        EXPECT_EQ(Snap().display, before.display) << "display changed while unfocused at poll " << i;
+        EXPECT_EQ(Snap().suggestRows, rowsBefore) << "candidate rows mutated while unfocused at poll " << i;
+        EXPECT_EQ(Snap().suggestActive, activeBefore) << "candidate visibility changed while unfocused at poll " << i;
     }
+
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    HunminTsfSnapshot s = Snap();
+    int mixedRow = -1;
+    for (int attempt = 0; attempt < 400; ++attempt) {
+        Flush();
+        s = Snap();
+        for (size_t i = 0; i < s.suggestRows.size(); ++i)
+            if (s.suggestRows[i] == std::string(kSampleEun)) mixedRow = (int)i;
+        if (mixedRow >= 0)
+            break;
+        Sleep(5);
+    }
+    ASSERT_GE(mixedRow, 0) << "preserved mixed candidate was not published after return";
+    EXPECT_EQ(Snap().display, before.display);
+    EXPECT_TRUE(svc->ChooseSuggestionAt(ctx, mixedRow));
     Teardown();
 }
 
@@ -2454,9 +2505,9 @@ TEST_F(SuggestionTest, FocusLossThenDifferentDocumentDoesNotInheritContextRing) 
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): a queued selected interim candidate drain
- * is deferred across temporary focus loss and completes as kept on return; it
- * is not cancelled into UNKNOWN and writes nothing while unfocused. */
+/* FE23: a queued selected interim candidate drain is deferred across temporary
+ * focus loss and completes as kept on return; it is not cancelled into UNKNOWN
+ * and writes nothing while unfocused. */
 TEST_F(SuggestionTest, NullThreadFocusLossRetainsSelectedPendingUntilReturn) {
     BeginSug("sin3-p2-basic", true);
     TypeSug("k");
@@ -2494,9 +2545,9 @@ TEST_F(SuggestionTest, NullThreadFocusLossRetainsSelectedPendingUntilReturn) {
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): a queued regular interim write/boundary
- * drain is parked over temporary focus loss, writes nothing while unfocused,
- * and completes on return to the same editor/control. */
+/* FE23: a queued regular interim write/boundary drain is parked over temporary
+ * focus loss, writes nothing while unfocused, and completes on return to the
+ * same editor/control. */
 TEST_F(SuggestionTest, InterimPendingWriteAndDrainDeferredUntilReturn) {
     /* Pending consumed key write (kPendingWrite). */
     BeginSug("sin3-p2-basic", true);
@@ -2553,10 +2604,9 @@ TEST_F(SuggestionTest, InterimPendingWriteAndDrainDeferredUntilReturn) {
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): the posted delivery path's focus guard
- * parks a pending consumed-key write when focus leaves the thread manager
- * without an OnSetFocus callback (tm->SetFocus(nullptr)), and runs it once
- * focus returns to the same document. */
+/* FE23: the posted delivery path's focus guard parks a pending consumed-key
+ * write when focus leaves the thread manager without an OnSetFocus callback
+ * (tm->SetFocus(nullptr)), and runs it once focus returns to the same document. */
 TEST_F(SuggestionTest, DispatchFocusGuardDefersPendingInterimWriteUntilReturn) {
     BeginSug("sin3-p2-basic", true);
     ctrl_.Reset();
@@ -2580,8 +2630,8 @@ TEST_F(SuggestionTest, DispatchFocusGuardDefersPendingInterimWriteUntilReturn) {
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): same direct Dispatch focus guard for a
- * queued interim boundary drain (kPendingDrain). */
+/* FE23: same direct Dispatch focus guard for a queued interim boundary drain
+ * (kPendingDrain). */
 TEST_F(SuggestionTest, DispatchFocusGuardDefersPendingInterimDrainUntilReturn) {
     BeginSug("sin3-p2-basic", true);
     ctrl_.Reset();
@@ -2606,9 +2656,9 @@ TEST_F(SuggestionTest, DispatchFocusGuardDefersPendingInterimDrainUntilReturn) {
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): the Dispatch focus guard defers a queued
- * candidate drain across temporary focus loss; on return it completes the
- * selected delivery (kept) and never refuses it. */
+/* FE23: the Dispatch focus guard defers a queued candidate drain across
+ * temporary focus loss; on return it completes the selected delivery (kept)
+ * and never refuses it. */
 TEST_F(SuggestionTest, DispatchFocusGuardDefersPendingCandidateDrainUntilReturn) {
     BeginSug("sin3-p2-basic", true);
     ctrl_.Reset();
@@ -2645,10 +2695,10 @@ TEST_F(SuggestionTest, DispatchFocusGuardDefersPendingCandidateDrainUntilReturn)
     Teardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): a non-null different-document switch parks
- * the old document's pending regular interim writes/drains instead of letting
- * them write the old or the new document; returning to the old document resumes
- * the pending operation on its own control. */
+/* FE23: a non-null different-document switch parks the old document's pending
+ * regular interim writes/drains instead of letting them write the old or the
+ * new document; returning to the old document resumes the pending operation on
+ * its own control. */
 TEST_F(SuggestionTest, DifferentDocumentSwitchParksPendingInterimWrites) {
     for (int drain = 0; drain < 2; ++drain) {
         SCOPED_TRACE(drain ? "pending boundary drain" : "pending consumed-key write");
@@ -2670,6 +2720,7 @@ TEST_F(SuggestionTest, DifferentDocumentSwitchParksPendingInterimWrites) {
         const size_t oldWrites = ctrl_.writeCount();
         tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
         tsfmock::MockDocumentMgr *dm2 = new tsfmock::MockDocumentMgr(ctx2);
+        ASSERT_EQ(tm->SetFocus(dm2), S_OK);
         svc->OnSetFocus(dm2, nullptr); /* non-null different-document switch */
         EXPECT_EQ(ctrl_.doc(), oldDoc) << "switch itself wrote nothing into the old control";
         EXPECT_EQ(ctrl_.writeCount(), oldWrites);
@@ -2680,6 +2731,7 @@ TEST_F(SuggestionTest, DifferentDocumentSwitchParksPendingInterimWrites) {
 
         // Returning to the old document restores its layer and parked pending
         // operation; the pending write then runs on the old document's control.
+        ASSERT_EQ(tm->SetFocus(dm), S_OK);
         svc->OnSetFocus(dm, nullptr);
         EXPECT_EQ(Snap().display, aBefore.display) << "old document's layer/word restored";
         Flush();
@@ -2780,6 +2832,87 @@ TEST_F(SuggestionTest, StaleSelectQueuedDrainFocusCleanupSettlesOriginalPendingR
 #else
     GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
 #endif
+}
+
+/* FE23: an unfocused key passes through without consuming a queued candidate,
+ * dropping its deferred drain or flushing pending writes; the preserved work
+ * completes on return. */
+TEST_F(SuggestionTest, UnfocusedKeyDoesNotMutateQueuedCandidateOrDrain) {
+    BeginSug("sin3-p2-basic", true);
+    TypeSug("k");
+    ASSERT_TRUE(Snap().suggestActive);
+    ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0)); /* queued selected-uncommitted */
+    const std::string beforeDoc = utf8(ctrl_.doc());
+    const size_t writesBefore = ctrl_.writeCount();
+    const uint64_t refusedBefore = Snap().suggestRefusedDeliveries;
+
+    ASSERT_EQ(tm->SetFocus(nullptr), S_OK);
+    svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
+    BOOL testEat = TRUE, downEat = TRUE;
+    svc->OnTestKeyDown(ctx, VK_BACK, 0, &testEat);
+    svc->OnKeyDown(ctx, VK_BACK, 0, &downEat);
+    EXPECT_FALSE(testEat) << "unfocused VK_BACK passes through untouched";
+    EXPECT_FALSE(downEat);
+    EXPECT_EQ(utf8(ctrl_.doc()), beforeDoc);
+    EXPECT_EQ(ctrl_.writeCount(), writesBefore);
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore);
+    Flush();
+    EXPECT_EQ(utf8(ctrl_.doc()), beforeDoc) << "unfocused flush stays quiet";
+    EXPECT_EQ(ctrl_.writeCount(), writesBefore);
+
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    Flush();
+    EXPECT_NE(utf8(ctrl_.doc()), beforeDoc) << "preserved drain completes on return";
+    EXPECT_GT(ctrl_.writeCount(), writesBefore);
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    {
+        RingView r = ReadRing();
+        ASSERT_TRUE(r.ok);
+        const hunmin_suggestion_record *rec = LatestRank(r, 0);
+        ASSERT_NE(rec, nullptr);
+        EXPECT_STREQ("kept", rec->oc);
+        EXPECT_TRUE(rec->has_sd);
+    }
+#endif
+    Teardown();
+}
+
+/* FE23: explicit config apply / Deactivate teardown disposes a parked document
+ * completely: its composition is ended and its pending suggestion round is
+ * settled (mode-switched / unknown), not left pending. */
+TEST_F(SuggestionTest, ParkedDocumentTeardownEndsCompositionAndSettlesPending) {
+    for (int configApply = 0; configApply < 2; ++configApply) {
+        SCOPED_TRACE(configApply ? "ApplyConfigStore" : "Deactivate");
+        BeginSug("sin3-p2-basic");
+        TypeSug("kf"); /* 가 composing + suggestion round pending */
+        ASSERT_TRUE(Snap().suggestActive);
+        const int aEnds = ctx->compositionEnds;
+        tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+        tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+        ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+        svc->OnSetFocus(dmB, nullptr);
+        if (configApply)
+            svc->ApplyConfigStore();
+        else
+            svc->Deactivate();
+        EXPECT_EQ(ctx->compositionEnds, aEnds + 1)
+            << "parked composition ended on explicit teardown";
+        EXPECT_FALSE(ctx->compositionActive);
+#ifdef HUNMIN_SUGGESTION_RECORD
+        {
+            RingView r = ReadRing();
+            ASSERT_TRUE(r.ok);
+            const hunmin_suggestion_record &rec = Latest(r);
+            EXPECT_STREQ(configApply ? "mode-switched" : "unknown", rec.oc);
+        }
+#endif
+        tm->SetFocus(nullptr);
+        dmB->Release();
+        ctxB->Release();
+        Teardown();
+    }
 }
 
 } /* namespace */

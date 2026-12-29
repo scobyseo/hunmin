@@ -789,7 +789,7 @@ TEST_F(LegacyTest, MockEditChannelRecordsTheInterimWrites) {
     LegacyTeardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): a host termination's pending dead-copy
+/* FE23 (#518): a host termination's pending dead-copy
  * capture belongs to the old document. Switching to a new document parks the
  * old state (pending dead copy included) and gives the new document fresh
  * delivery state, so new-document writes never delete the new control's text. */
@@ -831,7 +831,7 @@ TEST_F(LegacyTest, FocusGuardSwitchToNewDocumentPreservesNewText) {
     LegacyTeardown();
 }
 
-/* FE23 2026-12-29 amendment (#518): a queued interim Hanja replacement drain
+/* FE23 (#518): a queued interim Hanja replacement drain
  * belongs to the old document; a new document gets fresh state and its own
  * boundary drain cannot write the old Hanja over the new word. */
 TEST_F(LegacyTest, FocusGuardSwitchToNewDocumentDoesNotReplayReplacement) {

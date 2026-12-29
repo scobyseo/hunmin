@@ -85,6 +85,8 @@ public:
     explicit InterimDelivery(TsfCore &core) : core_(&core) {}
 
     HWND interimHwnd_ = nullptr; /* the edit control (resolved once) */
+    unsigned long interimPid_ = 0; /* control identity guard across parked waits */
+    unsigned long interimTid_ = 0;
     LONG preStart_ = 0; /* doc offset where the span begins */
     size_t preLen_ = 0; /* the span's current char count */
     std::wstring pendingDeadCopy_; /* a fused copy awaiting deletion */
@@ -120,6 +122,8 @@ public:
         *out = DeliveryState();
         out->saved = true;
         out->hwnd = interimHwnd_;
+        out->hwndPid = interimPid_;
+        out->hwndTid = interimTid_;
         out->preStart = preStart_;
         out->preLen = preLen_;
         out->pendingDeadCopy = pendingDeadCopy_;
@@ -135,6 +139,8 @@ public:
         if (!in.saved)
             return;
         interimHwnd_ = (HWND)in.hwnd;
+        interimPid_ = in.hwndPid;
+        interimTid_ = in.hwndTid;
         preStart_ = in.preStart;
         preLen_ = in.preLen;
         pendingDeadCopy_ = in.pendingDeadCopy;
@@ -143,8 +149,6 @@ public:
         pendingCandidateHas_ = in.pendingCandidateHas;
         pendingCandidateSeq_ = in.pendingCandidateSeq;
         pendingWriteKind_ = (PendingWrite)in.pendingWriteKind;
-        if (pendingWriteKind_ != kPendingNone)
-            ResumePending();
     }
     void ClearState() override {
         if (pendingWriteKind_ != kPendingNone)
@@ -158,6 +162,8 @@ public:
         preStart_ = 0;
         preLen_ = 0;
         interimHwnd_ = nullptr;
+        interimPid_ = 0;
+        interimTid_ = 0;
     }
     void CaptureDeadCopy(const std::wstring &copy) override {
         pendingDeadCopy_ = copy;
@@ -290,7 +296,7 @@ public:
     void Dispatch() {
         if (pendingWriteKind_ == kPendingNone)
             return;
-        /* FE23 2026-12-29 amendment (#518): a temporary focus loss (null
+        /* FE23 (#518): a temporary focus loss (null
          * focused document / keystroke focus loss) parks this pending
          * operation until the same document returns; no write runs while
          * unfocused. A focus move to a different document/context still runs
@@ -323,13 +329,18 @@ public:
      * contexts refuse IID_ITfContextOwner (measured). */
     HWND ResolveControl(ITfContext *pic) {
         if (interimHwnd_) {
-            if (IsWindow(interimHwnd_))
+            DWORD pid = 0;
+            const DWORD tid = GetWindowThreadProcessId(interimHwnd_, &pid);
+            if (IsWindow(interimHwnd_) &&
+                (interimPid_ == 0 || (pid == interimPid_ && (interimTid_ == 0 || tid == interimTid_))))
                 return interimHwnd_;
-            /* The control this span belonged to is gone: refuse rather than
-             * re-resolving GetFocus() to an unrelated focused window. Focus
-             * loss clears interimHwnd_ so a new document resolves fresh. */
+            /* The control this span belonged to is gone (or the handle was
+             * reused): refuse rather than re-resolving GetFocus() to an
+             * unrelated window. */
             interimHwnd_ = nullptr;
-            hunmin_logger.log("interim: cached control gone\n");
+            interimPid_ = 0;
+            interimTid_ = 0;
+            hunmin_logger.log("interim: cached control gone/reused\n");
             return nullptr;
         }
         HWND hwnd = GetFocus();
@@ -343,6 +354,14 @@ public:
         if (!hwnd || !IsWindow(hwnd))
             hwnd = nullptr;
         interimHwnd_ = hwnd;
+        interimPid_ = 0;
+        interimTid_ = 0;
+        if (interimHwnd_) {
+            DWORD pid = 0;
+            const DWORD tid = GetWindowThreadProcessId(interimHwnd_, &pid);
+            interimPid_ = (unsigned long)pid;
+            interimTid_ = (unsigned long)tid;
+        }
         hunmin_logger.log("interim: control hwnd=%p\n", (void *)hwnd);
         return hwnd;
     }

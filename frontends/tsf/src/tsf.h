@@ -168,7 +168,7 @@ struct TsfCore {
      * focused edit context to write into. Checked before a timer or
      * FlushPending runs a pending write/drain. */
     virtual bool DeliveryHasFocus() = 0;
-    /* FE23 2026-12-29 amendment (#518): distinguish a temporary focus loss
+    /* FE23 (#518): distinguish a temporary focus loss
      * (no focused document / keystroke focus loss) from a move to a different
      * context/document. Temporary loss parks the same editor's state and
      * pending interim operations until the same document returns. */
@@ -188,12 +188,14 @@ enum CandidateDeliveryResult {
     CandidateDeliveryRefused = 2
 };
 
-/* FE23 2026-12-29 amendment (#518): per-document parked delivery state.
+/* FE23 (#518): per-document parked delivery state.
  * Native delivery has none; the interim path carries its span/control and any
  * posted write/drain until the document returns. */
 struct DeliveryState {
     bool saved = false;
     void *hwnd = nullptr;
+    unsigned long hwndPid = 0;
+    unsigned long hwndTid = 0;
     long preStart = 0;
     size_t preLen = 0;
     std::wstring pendingDeadCopy;
@@ -277,7 +279,7 @@ struct Delivery {
      * teardown and genuine context/document switches; a temporary app/window
      * switch parks pending work and [ResumePending] re-arms it on return. */
     virtual void DiscardPendingState() {}
-    /* FE23 2026-12-29 amendment (#518): re-arm a parked posted operation after
+    /* FE23 (#518): re-arm a parked posted operation after
      * focus returns to the same document/context. */
     virtual void ResumePending() {}
     /* Park/restore a document's in-flight interim state across a switch to
@@ -316,6 +318,9 @@ struct CandBackend {
     virtual Delivery *ActiveDelivery() = 0;
     virtual hunmin_ctx *EngineContext() = 0;
     virtual hunmin_buffered_preedit *Layer() = 0;
+    /* Whether the key context this backend drives still owns keyboard focus;
+     * deferred mixed publish must stay quiet while unfocused. */
+    virtual bool DeliveryHasFocus() = 0;
     /* The caret rect shared by the candidate popup: one read-only edit
      * session against the selection (GetTextExt), falling back to the
      * thread's GUITHREADINFO caret. Screen coordinates out. False means
@@ -359,10 +364,10 @@ struct CandBackend {
 struct Candidates {
     virtual ~Candidates() = default;
     virtual bool Active() const = 0;
-    /* FE23 2026-12-29 amendment (#518): the document this candidate flow
-     * belongs to is no longer active. Stop its deferred mixed work and hide
-     * its windows without settling, clearing or writing anything; the
-     * matching ResumeFromInactive brings the preserved state back on return. */
+    /* FE23: the document this candidate flow belongs to is no longer active.
+     * Hide its windows and retain its intent/mixed work without settling,
+     * clearing or writing anything; the matching ResumeFromInactive brings
+     * the preserved state and window presentation back on return. */
     virtual void ParkForInactive() {}
     virtual void ResumeFromInactive() {}
     virtual void Open(ITfContext *pic) = 0;
@@ -636,7 +641,7 @@ private:
     void BuildLayer();
     void PublishHostState();
 
-    /* FE23 2026-12-29 amendment (#518): per-document composing state keyed by
+    /* FE23 (#518): per-document composing state keyed by
      * document manager. The active document's fields stay in the service
      * members below; a switch parks them here and restores them on return. */
     struct DocState {
@@ -654,12 +659,17 @@ private:
         DeliveryState delivery;
         ~DocState();
     };
+    static constexpr size_t kMaxRetainedDocs = 8;
     std::vector<std::unique_ptr<DocState>> retainedDocs_;
     std::unique_ptr<DocState> ParkActiveDoc(ITfDocumentMgr *docMgr);
-    void LoadDocState(std::unique_ptr<DocState> state);
+    void LoadDocState(std::unique_ptr<DocState> state, ITfContext *pic = nullptr);
     void CreateFreshDocState(ITfContext *pic, ITfDocumentMgr *docMgr, bool mode);
     std::unique_ptr<DocState> TakeRetainedDoc(ITfDocumentMgr *docMgr);
-    void DisposeRetainedDocs();
+    void ExchangeActiveDoc(DocState &state);
+    void DisposeActiveDocument(bool configApply);
+    void DisposeDocState(std::unique_ptr<DocState> state, bool configApply);
+    void DisposeRetainedDocs(bool configApply = false);
+    void ReconcileRestoredContext(ITfContext *pic);
     void SwitchDocumentContext(ITfContext *pic);
 
     bool IsModeToggle(WPARAM wParam);
@@ -702,9 +712,6 @@ private:
      * delivers its word and updates the ring) without ComposeReset wiping the
      * context ring. */
     void DetachCompositionPreservingContext();
-    /* FE23: end the old composition in its own context without a commit_word
-     * (no context-ring insertion), then the caller clears the ring. */
-    void DetachCompositionForDocumentChange();
     void ApplyContextChange(ITfContext *pic);
     /* Drop the shown composition WITHOUT delivering or judging it (a hint
      * bypass is a pass-through, not a boundary). */

@@ -35,7 +35,35 @@ bool IsClassicEditHost() {
 } /* namespace */
 
 STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition *pComposition) {
-    (void)pComposition;
+    /* Route by the terminated composition/context: a parked document's live
+     * composition can be terminated by its host while another document is
+     * active. Do not let that mutate the active document's state. */
+    if (pComposition && composition_ != pComposition) {
+        for (auto it = retainedDocs_.begin(); it != retainedDocs_.end(); ++it) {
+            if ((*it)->composition == pComposition) {
+                std::unique_ptr<DocState> target = std::move(*it);
+                retainedDocs_.erase(it);
+                DetachSuggestionLayer();
+                ExchangeActiveDoc(*target); /* active: parked document; target: current active */
+                OnCompositionTerminated(ecWrite, pComposition);
+                ExchangeActiveDoc(*target); /* restore current active, target gets updated parked doc */
+                retainedDocs_.push_back(std::move(target));
+                SyncSuggestionEngine();
+                if (delivery_)
+                    delivery_->ResumePending();
+                if (cand_)
+                    cand_->ResumeFromInactive();
+                return S_OK;
+            }
+        }
+        /* Unknown/dead composition: never touch the active document. */
+        hunmin_logger.log("OnCompositionTerminated unknown comp=%p -> ignored\n", (void *)pComposition);
+        return S_OK;
+    }
+    if (!pComposition && !composition_) {
+        hunmin_logger.log("OnCompositionTerminated null comp with no active composition -> ignored\n");
+        return S_OK;
+    }
     hunmin_logger.log("OnCompositionTerminated comp=%p display=%zu self=%d\n", (void *)composition_, ComposeDisplay().size(), endingSelf_ ? 1 : 0);
     if (compCtx_)
         LogHostStateInSession(compCtx_, ecWrite, composition_, "comp-state", "terminated-before", compText_.size());
@@ -515,17 +543,6 @@ void CTextService::DetachCompositionPreservingContext() {
     const std::wstring text = HunminUtf8ToWidePrecomposed(hunmin_buffered_preedit_commit_word(preedit_));
     conversionDisplay_.clear();
     (void)CompositionEndWithStatus(compCtx_, text, false, true);
-}
-
-/* FE23: on a different document manager the old composition's word is already
- * the old document's text; end the composition WITHOUT commit_word (which
- * would insert the old word into the context ring) and let the caller clear
- * the ring AFTER this detach. */
-void CTextService::DetachCompositionForDocumentChange() {
-    if (!composition_ || !compCtx_)
-        return;
-    const std::wstring text = ComposeDisplay();
-    (void)CompositionEndWithStatus(compCtx_, text, true);
 }
 
 /* The NATIVE boundary insert (the native half of the delivery seam):

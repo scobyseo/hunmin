@@ -132,6 +132,10 @@ public:
     explicit HunminCandidates(CandBackend &backend) : backend_(&backend) {}
     ~HunminCandidates() override {
         StopMixed();
+        if (legacySuggest_) {
+            hunmin_suggest_state_free(legacySuggest_);
+            legacySuggest_ = nullptr;
+        }
         hunmin_conversion_free(conv_);
         if (suggestPic_) {
             suggestPic_->Release();
@@ -140,6 +144,7 @@ public:
     }
 
     bool parked_ = false; /* FE23: this document is parked while another is active */
+    hunmin_suggest_state *legacySuggest_ = nullptr;
 
     /* --- Hanja flow state (existing; Hanja only) --- */
     bool candActive_ = false;
@@ -241,6 +246,10 @@ public:
 
     void Close() override {
         InvalidateMixed();
+        if (legacySuggest_) {
+            hunmin_suggest_state_free(legacySuggest_);
+            legacySuggest_ = nullptr;
+        }
         if (conv_ && convCtx_ == backend_->EngineContext())
             hunmin_conversion_cancel(conv_);
         backend_->SetConversionDisplay("");
@@ -896,19 +905,39 @@ public:
     }
 
     void PollMixed() override {
-        if (parked_)
+        if (parked_ || (backend_ && !backend_->DeliveryHasFocus()))
             return;
         DrainMixedReady();
     }
     void ParkForInactive() override {
-        parked_ = true;
-        InvalidateMixed();
+        if (!parked_) {
+            parked_ = true;
+            if (backend_) {
+                if (legacySuggest_) hunmin_suggest_state_free(legacySuggest_);
+                legacySuggest_ = hunmin_suggest_state_save(backend_->EngineContext());
+            }
+        }
+        /* Keep deferred mixed work: PollMixed stays quiet until resume (the
+         * worker may still complete into the owner-ready slot). */
         candWnd_.Hide();
     }
     void ResumeFromInactive() override {
         if (!parked_)
             return;
+        if (backend_ && !backend_->DeliveryHasFocus())
+            return;
         parked_ = false;
+        if (backend_) {
+            if (legacySuggest_)
+                hunmin_suggest_state_restore(backend_->EngineContext(), legacySuggest_);
+            else
+                hunmin_suggest_cancel(backend_->EngineContext());
+            if (legacySuggest_) {
+                hunmin_suggest_state_free(legacySuggest_);
+                legacySuggest_ = nullptr;
+            }
+        }
+        PollMixed(); /* publish a mixed result that became ready while parked */
         ITfContext *pic = backend_ ? backend_->LastCtx() : nullptr;
         if (pic && suggestActive_)
             UpdateSuggestionWindow();
