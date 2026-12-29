@@ -7033,6 +7033,16 @@ int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, 
     int cand_lang = accessor_ok(l, i) ? l->cand->entries[i].language : LANG_HANGUL;
     char *rem = NULL, *full = NULL;
     if (!hm_cand_choose_text(l, i, &rem, &full)) return 0;
+    /* FE24 (2026-12-27): a chosen candidate is delivered with exactly one
+     * trailing ASCII space. The space belongs to the delivered replacement
+     * (after any already-delivered prefix), not to the candidate identity or
+     * the full-word context/FE25 text. */
+    size_t rem_len = rem ? strlen(rem) : 0;
+    char *deliver = malloc(rem_len + 2);
+    if (!deliver) { free(rem); free(full); return 0; }
+    if (rem_len) memcpy(deliver, rem, rem_len);
+    deliver[rem_len] = ' ';
+    deliver[rem_len + 1] = 0;
     hm_ic_clear_composition(l->ic);
     hm_layer_word_clear(l);
     l->keys_unreliable = false;
@@ -7044,7 +7054,7 @@ int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, 
     if (l->latin_out) l->latin_out[0] = 0;
     if (l->hangul_out) l->hangul_out[0] = 0;
     if (l->judged_out) l->judged_out[0] = 0;
-    const char *comm = hm_layer_set_commit(l, rem ? rem : "");
+    const char *comm = hm_layer_set_commit(l, deliver);
     if (out) {
         out->consumed = 1;
         out->commit = comm;
@@ -7054,6 +7064,7 @@ int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, 
     int active = l->hangul_mode ? LANG_HANGUL : LANG_LATIN;
     if (cand_lang != active)
         l->judged = cand_lang == LANG_LATIN ? HUNMIN_LANGUAGE_LATIN : HUNMIN_LANGUAGE_HANGUL;
+    free(deliver);
     free(rem);
     free(full);
     return 1;

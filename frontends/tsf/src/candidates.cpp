@@ -187,7 +187,6 @@ public:
     int pendingChooseLanguage_ = -1; /* choose-origin local judgement */
     bool pendingDrain_ = false;
     uint64_t pendingDrainSeq_ = 0;
-    std::string pendingDrainText_;
     uint64_t pendingSuggestionUs_ = 0;
     uint64_t pendingWallMs_ = 0;
     uint64_t pendingSeqs_[kMaxShownSuggestions] = {0};
@@ -501,7 +500,10 @@ public:
         if (result == CandidateDeliveryAcceptedNow) {
             if (selectOk && session && pendingRound_) {
                 const uint64_t endUs = hunmin_session_now_us(nullptr);
-                (void)hunmin_suggestion_session_round_boundary_at_v2(session, chosenPre.c_str(), endUs);
+                /* FE24 2026-12-27 (#514): out.commit's delivery space is not
+                 * FE25 text. Settle the selected round kept with no final-word
+                 * classification, as Android's tap and the common frontends do. */
+                (void)hunmin_suggestion_session_round_boundary_at_v2(session, NULL, endUs);
             }
             /* Settlement precedes the mode switch; the value comes from the
              * local drain, never another engine read. */
@@ -513,10 +515,6 @@ public:
             pendingDrain_ = true;
             pendingDrainSeq_ = selectedSeq;
             pendingChooseLanguage_ = chosenJudged;
-            if (selectOk)
-                pendingDrainText_ = chosenPre;
-            else
-                pendingDrainText_.clear();
         } else {
             if (selectOk && session && pendingRound_) {
                 const uint64_t endUs = hunmin_session_now_us(nullptr);
@@ -556,7 +554,7 @@ public:
                 /* Queued interim acceptance settles kept only NOW at its drain
                  * boundary. */
                 const uint64_t endUs = hunmin_session_now_us(nullptr);
-                (void)hunmin_suggestion_session_round_boundary_at_v2(session, pendingDrainText_.c_str(), endUs);
+                (void)hunmin_suggestion_session_round_boundary_at_v2(session, NULL, endUs);
             }
             ApplyLocalPendingJudgement(nullptr, localLang);
         } else {
@@ -769,7 +767,6 @@ public:
             pendingChooseLanguage_ = -1;
             pendingDrain_ = false;
             pendingDrainSeq_ = 0;
-            pendingDrainText_.clear();
             for (int row = 0; row < suggestShownCount_; ++row) {
                 const int ei = suggestEngineIdx_[row];
                 hunmin_suggestion_input_v2 in2{};
@@ -1359,7 +1356,6 @@ private:
                         pendingChooseLanguage_ = -1;
                         pendingDrain_ = false;
                         pendingDrainSeq_ = 0;
-                        pendingDrainText_.clear();
                         for (int i = 0; i < kMaxShownSuggestions; ++i)
                             pendingSeqs_[i] = 0;
                         for (int i = 0; i < h.nseq && i < kMaxShownSuggestions; ++i)
@@ -1383,7 +1379,6 @@ private:
                         pendingChooseLanguage_ = -1;
                         pendingDrain_ = false;
                         pendingDrainSeq_ = 0;
-                        pendingDrainText_.clear();
                         for (int i = 0; i < kMaxShownSuggestions; ++i)
                             pendingSeqs_[i] = 0;
                         for (int i = 0; i < h.nseq && i < kMaxShownSuggestions; ++i)
@@ -1593,7 +1588,6 @@ private:
         pendingChooseLanguage_ = -1;
         pendingDrain_ = false;
         pendingDrainSeq_ = 0;
-        pendingDrainText_.clear();
         pendingSuggestionUs_ = 0;
         pendingWallMs_ = 0;
         for (int i = 0; i < kMaxShownSuggestions; ++i)

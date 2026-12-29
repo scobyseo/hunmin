@@ -1341,8 +1341,10 @@ class HunminAdapter(
         return CandidateChoice(judged, out)
     }
 
-    /** Commit the chosen replacement text once. A valid empty remainder does
-     *  NOT call commitText("") -- updatePreedit clears the composing region. */
+    /** Commit the chosen replacement text once. The engine's FE24 choose
+     *  already includes the trailing ASCII space (including an empty syllable
+     *  remainder -> " ", #514); empty text is skipped defensively and
+     *  updatePreedit clears the composing region. */
     fun deliverCandidateText(ic_: InputConnection, text: String) {
         if (text.isNotEmpty()) ic_.commitText(text, 1)
         updatePreedit(ic_)
@@ -1350,11 +1352,10 @@ class HunminAdapter(
 
     /**
      * Tap/candidate-select path (#463 §4): candidate_choose(i); on success the
-     * replacement stays in the layer's delivered string, which is delivered
-     * once. A valid empty remainder does NOT call commitText("") -- it only
-     * clears the composing region through updatePreedit, leaving the already
-     * delivered prefix in place. Returns false for a stale index (nothing
-     * changes).
+     * replacement (candidate/remainder plus one trailing ASCII space, FE24
+     * 2026-12-27 #514) stays in the layer's delivered string, which is
+     * delivered once. Returns false for a stale index (nothing changes,
+     * commits nothing including no space).
      */
     fun chooseCandidateDeliver(engineIndex: Int, ic_: InputConnection): Boolean {
         val choice = chooseCandidate(engineIndex) ?: return false

@@ -754,12 +754,17 @@ TEST_F(CandidateTest, StaleGenerationAndOptionInvalidation) {
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     hunmin_key_result out{};
     EXPECT_EQ(hunmin_buffered_preedit_candidate_choose(l, 99, &out), 0);
+    EXPECT_EQ(out.consumed, 0);
+    EXPECT_STREQ(out.commit, "");
     out.consumed = -1;
     EXPECT_EQ(hunmin_buffered_preedit_candidate_choose(l, 0, &out), 1);
     EXPECT_EQ(out.consumed, 1);
     EXPECT_EQ(hunmin_buffered_preedit_process_key(l, 'r', 0, nullptr), 1);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), 0);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_choose(l, 0, &out), 0);
+    EXPECT_EQ(out.consumed, 0);
+    EXPECT_STREQ(out.commit, "");
+    EXPECT_STREQ(out.preedit, "");
     /* every selection option is routing-only: set/get does not invalidate */
     type(l, keys_of("k"));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
@@ -1071,7 +1076,7 @@ TEST_F(CandidateTest, WordModeChooseDeliversWholeWordOnceAndClearsState) {
     hunmin_key_result out{};
     ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, gi, &out), 1);
     EXPECT_EQ(out.consumed, 1);
-    EXPECT_EQ(pre(out.commit), "가나");
+    EXPECT_EQ(pre(out.commit), "가나 ");
     EXPECT_EQ(std::string(out.preedit), "");
     EXPECT_EQ(std::string(hunmin_buffered_preedit_delivered(l)), out.commit);
     EXPECT_EQ(std::string(hunmin_buffered_preedit_display(l)), "");
@@ -1138,10 +1143,10 @@ TEST_F(CandidateTest, SyllableModeReplacesOnlyLayerHeldSpan) {
     hunmin_key_result out{};
     ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, gi, &out), 1);
     EXPECT_EQ(out.consumed, 1);
-    EXPECT_EQ(pre(out.commit), "나");
+    EXPECT_EQ(pre(out.commit), "나 ");
     EXPECT_EQ(std::string(out.preedit), "");
     EXPECT_EQ(std::string(hunmin_buffered_preedit_delivered(l)), out.commit);
-    EXPECT_EQ(pre(committed.c_str()) + pre(out.commit), "가나"); /* FE1 equality */
+    EXPECT_EQ(pre(committed.c_str()) + pre(out.commit), "가나 "); /* FE1 equality + trailing space */
     EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), 0);
     hunmin_buffered_preedit_free(l);
 }
@@ -1161,7 +1166,7 @@ TEST_F(CandidateTest, SyllableModeRejectsDifferentDeliveredSyllableAndAllowsEmpt
     ASSERT_NE(gi, -1) << "candidate ending at delivered prefix is eligible with empty suffix";
     hunmin_key_result out{};
     ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, gi, &out), 1);
-    EXPECT_EQ(std::string(out.commit), "");
+    EXPECT_EQ(std::string(out.commit), " ");
     EXPECT_EQ(std::string(out.preedit), "");
     EXPECT_EQ(std::string(hunmin_buffered_preedit_display(l)), "");
     hunmin_buffered_preedit_free(l);
@@ -1178,8 +1183,8 @@ TEST_F(CandidateTest, TsfInterimTakeWordUsesWholeWordKeys) {
     ASSERT_NE(gi, -1) << "whole-word word_keys rksk finds 가나 after 가 delivered";
     hunmin_key_result out{};
     ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, gi, &out), 1);
-    EXPECT_EQ(pre(out.commit), "나") << "choose never rewrites document text";
-    EXPECT_EQ(pre(tw.c_str()) + pre(out.commit), "가나");
+    EXPECT_EQ(pre(out.commit), "나 ") << "choose never rewrites document text";
+    EXPECT_EQ(pre(tw.c_str()) + pre(out.commit), "가나 ");
     EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0) << "no held text -> no candidates";
     hunmin_buffered_preedit_free(l);
 }
@@ -1195,8 +1200,8 @@ TEST_F(CandidateTest, WordCapHalfFlushTracksClientPrefix) {
     ASSERT_NE(gi, -1);
     hunmin_key_result out{};
     ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, gi, &out), 1);
-    EXPECT_EQ(pre(out.commit), "나");
-    EXPECT_EQ(pre(committed.c_str()) + pre(out.commit), "가나");
+    EXPECT_EQ(pre(out.commit), "나 ");
+    EXPECT_EQ(pre(committed.c_str()) + pre(out.commit), "가나 ");
     hunmin_buffered_preedit_free(l);
 }
 
@@ -2394,7 +2399,7 @@ TEST(AutoswitchCandidateTest, LatinLayerCompletionTypoCommandCompound) {
     EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(p.l), 4);
     hunmin_key_result out{};
     ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(p.l, i, &out), 1);
-    EXPECT_STREQ(out.commit, "hello");
+    EXPECT_STREQ(out.commit, "hello ");
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(p.l), -1);
 
     hunmin_buffered_preedit_reset(p.l);
@@ -2450,7 +2455,7 @@ TEST(AutoswitchCandidateTest, LatinLayerOppositeKoreanAndModeSwitch) {
               HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY, 0u);
     hunmin_key_result out{};
     ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(p.l, i, &out), 1);
-    EXPECT_EQ(pre(out.commit), "안녕");
+    EXPECT_EQ(pre(out.commit), "안녕 ");
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(p.l), HUNMIN_LANGUAGE_HANGUL);
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(p.l), -1);
 }
@@ -2468,7 +2473,7 @@ TEST(AutoswitchCandidateTest, HangulLayerOppositeLatinAndChoice) {
               HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY, 0u);
     hunmin_key_result out{};
     ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(p.l, i, &out), 1);
-    EXPECT_STREQ(out.commit, "hello");
+    EXPECT_STREQ(out.commit, "hello ");
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(p.l), HUNMIN_LANGUAGE_LATIN);
     /* OFF: Latin layer returns no candidates and no key count */
     hunmin_buffered_preedit_reset(p.l);
@@ -2684,6 +2689,8 @@ TEST(AutoswitchCandidateTest, ChooseFailureClearsPendingJudgement) {
     hunmin_key_result out{};
     ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(p.l, i, &out), 1);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_choose(p.l, 99, &out), 0);
+    EXPECT_EQ(out.consumed, 0);
+    EXPECT_STREQ(out.commit, "");
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(p.l), -1);
 }
 
@@ -3408,7 +3415,7 @@ TEST(AutoswitchCandidateTest, RealDataMixedStemParticleRequiredCases) {
         EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 9);
         hunmin_key_result out{};
         ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, i, &out), 1) << layout;
-        EXPECT_EQ(pre(out.commit), "sample은") << layout;
+        EXPECT_EQ(pre(out.commit), "sample은 ") << layout;
         EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1);
         EXPECT_EQ(hunmin_buffered_preedit_language(l), HUNMIN_LANGUAGE_LATIN);
         /* Next key stays Latin. */
@@ -3488,7 +3495,7 @@ TEST_F(StagedCandidateTest, MixedDeliveredPrefixSpanAndSelection) {
     EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(l, i)), "mixed");
     hunmin_key_result out{};
     ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, i, &out), 1);
-    EXPECT_EQ(pre(out.commit), "sample은");
+    EXPECT_EQ(pre(out.commit), "sample은 ");
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1);
     EXPECT_EQ(hunmin_buffered_preedit_language(l), HUNMIN_LANGUAGE_LATIN);
     hunmin_buffered_preedit_free(l);
@@ -3505,7 +3512,7 @@ TEST_F(StagedCandidateTest, MixedDeliveredPrefixSpanAndSelection) {
     ASSERT_NE(i, -1);
     out = hunmin_key_result{};
     ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, i, &out), 1);
-    EXPECT_EQ(pre(out.commit), "은");
+    EXPECT_EQ(pre(out.commit), "은 ");
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1);
     hunmin_buffered_preedit_free(l);
 
@@ -4410,7 +4417,7 @@ TEST_F(StagedCandidateTest, RankedCompetitionFloorAndChooseAtStale) {
     ASSERT_GE(mi, 0);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_choose_at(
                   l, mi, new_epoch, &out), 1);
-    EXPECT_EQ(pre(out.commit), "sample은");
+    EXPECT_EQ(pre(out.commit), "sample은 ");
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1);
     hunmin_buffered_preedit_candidate_mixed_request_release(req);
     hunmin_buffered_preedit_free(l);
@@ -4472,6 +4479,8 @@ TEST(AutoswitchCandidateTest, ChooseAtStaleClearsPriorJudgement) {
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(p.l), -1)
         << "stale choose_at clears prior pending judgement at entry";
     EXPECT_EQ(out.consumed, 0);
+    EXPECT_STREQ(out.commit, "");
+    EXPECT_STREQ(out.preedit, "");
 }
 
 } // namespace

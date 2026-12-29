@@ -614,7 +614,7 @@ TEST_F(IbusStateTest, Fe24CandidatesPresentedAndSelectedThroughState) {
     const std::string want = hunmin_state_candidate_text(state_, chosen);
     rec_.Clear();
     EXPECT_EQ(Named(HUNMIN_KEY_ENTER), 1);
-    EXPECT_EQ(rec_.committed, want);
+    EXPECT_EQ(rec_.committed, want + " ");
     EXPECT_EQ(rec_.preedit, "");
     EXPECT_FALSE(rec_.list_open);
     EXPECT_FALSE(hunmin_state_candidates_open(state_));
@@ -638,7 +638,7 @@ TEST_F(IbusStateTest, Fe24SelectionKeysDefaultF1F2AndConfiguredDigitSpace) {
     ASSERT_TRUE(hunmin_state_candidates_open(state_));
     rec_.Clear();
     EXPECT_EQ(Named(HUNMIN_KEY_F1), 1) << "default F1 selects displayed rank 0";
-    EXPECT_EQ(rec_.committed, "가나");
+    EXPECT_EQ(rec_.committed, "가나 ");
     EXPECT_FALSE(hunmin_state_candidates_open(state_));
 
     hunmin_state_reset(state_);
@@ -646,7 +646,7 @@ TEST_F(IbusStateTest, Fe24SelectionKeysDefaultF1F2AndConfiguredDigitSpace) {
     ASSERT_TRUE(hunmin_state_candidates_open(state_));
     rec_.Clear();
     EXPECT_EQ(Named(HUNMIN_KEY_F2), 1) << "default F2 selects displayed rank 1";
-    EXPECT_EQ(rec_.committed, "가다");
+    EXPECT_EQ(rec_.committed, "가다 ");
     EXPECT_FALSE(hunmin_state_candidates_open(state_));
 
     /* Configured digit/Space bindings select their displayed rank only while
@@ -658,7 +658,7 @@ TEST_F(IbusStateTest, Fe24SelectionKeysDefaultF1F2AndConfiguredDigitSpace) {
     ASSERT_TRUE(hunmin_state_candidates_open(state_));
     rec_.Clear();
     EXPECT_EQ(Key('1'), 1) << "configured digit 1 selects rank 0";
-    EXPECT_EQ(rec_.committed, "가나");
+    EXPECT_EQ(rec_.committed, "가나 ");
     EXPECT_FALSE(hunmin_state_candidates_open(state_));
 
     hunmin_state_reset(state_);
@@ -666,7 +666,7 @@ TEST_F(IbusStateTest, Fe24SelectionKeysDefaultF1F2AndConfiguredDigitSpace) {
     ASSERT_TRUE(hunmin_state_candidates_open(state_));
     rec_.Clear();
     EXPECT_EQ(Key(' '), 1) << "configured Space selects rank 1";
-    EXPECT_EQ(rec_.committed, "가다");
+    EXPECT_EQ(rec_.committed, "가다 ");
     EXPECT_FALSE(hunmin_state_candidates_open(state_));
 
     /* Invalid stored list fails closed to default F1/F2. */
@@ -699,12 +699,12 @@ TEST_F(IbusStateTest, Fe24SelectionKeysDefaultF1F2AndConfiguredDigitSpace) {
     Type("kf");
     rec_.Clear();
     EXPECT_EQ(Named(HUNMIN_KEY_F1), 1);
-    EXPECT_EQ(rec_.committed, "가나");
+    EXPECT_EQ(rec_.committed, "가나 ");
     hunmin_state_reset(state_);
     Type("kf");
     rec_.Clear();
     EXPECT_EQ(Named(HUNMIN_KEY_F2), 1);
-    EXPECT_EQ(rec_.committed, "가다");
+    EXPECT_EQ(rec_.committed, "가다 ");
 }
 
 TEST_F(IbusStateTest, Fe24SelectionKeysInvalidBeforeLayerFallsBackToDefault) {
@@ -729,7 +729,7 @@ TEST_F(IbusStateTest, Fe24SelectionKeysInvalidBeforeLayerFallsBackToDefault) {
     Type("kf");
     rec_.Clear();
     EXPECT_EQ(Named(HUNMIN_KEY_F2), 1);
-    EXPECT_EQ(rec_.committed, "가다");
+    EXPECT_EQ(rec_.committed, "가다 ");
 }
 
 TEST_F(IbusStateTest, Fe24EscapeKeepsTextAndLeftRightDeclines) {
