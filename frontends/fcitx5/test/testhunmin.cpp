@@ -20,9 +20,11 @@
 #include <fcitx-utils/macros.h>
 #include <fcitx-utils/testing.h>
 #include <fcitx/addonmanager.h>
+#include <fcitx/candidatelist.h>
 #include <fcitx/inputcontextmanager.h>
 #include <fcitx/inputmethodgroup.h>
 #include <fcitx/inputmethodmanager.h>
+#include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
 
 using namespace fcitx;
@@ -536,6 +538,7 @@ void scheduleEvent(Instance *instance) {
             press(aUuid, Key("r"));
             press(aUuid, Key("k")); /* 가 composing */
             FCITX_ASSERT(aic->inputPanel().preedit().toString() == "\uac00");
+            aic->focusOut();
 
             auto bUuid = testfrontend->call<ITestFrontend::createInputContext>("fe23d1b");
             auto *bic = instance->inputContextManager().findByUUID(bUuid);
@@ -549,6 +552,7 @@ void scheduleEvent(Instance *instance) {
             FCITX_ASSERT(bic->inputPanel().preedit().toString() == "\uac00");
             FCITX_ASSERT(aic->inputPanel().preedit().toString().empty())
                 << "unfocused editor's published preedit cleared, not committed";
+            bic->focusOut();
 
             /* Return to A: BackSpace pops the preserved snapshot to ㄱ, then k
              * continues back to 가 and space commits once. */
@@ -558,6 +562,7 @@ void scheduleEvent(Instance *instance) {
             FCITX_ASSERT(aic->inputPanel().preedit().toString() == "\uac00");
             testfrontend->call<ITestFrontend::pushCommitExpectation>("\uac00");
             press(aUuid, Key("space"), false);
+            aic->focusOut();
 
             /* Candidate state survives a switch away and return. */
             auto cUuid = testfrontend->call<ITestFrontend::createInputContext>("fe23d1c");
@@ -570,12 +575,16 @@ void scheduleEvent(Instance *instance) {
             press(cUuid, Key(FcitxKey_F9));
             auto list = cic->inputPanel().candidateList();
             FCITX_ASSERT(list && list->size() > 1);
+            cic->focusOut();
 
             auto dUuid = testfrontend->call<ITestFrontend::createInputContext>("fe23d1d");
+            auto *dic = instance->inputContextManager().findByUUID(dUuid);
+            FCITX_ASSERT(dic);
             FCITX_ASSERT(testfrontend->call<ITestFrontend::sendKeyEvent>(dUuid, Key("Control+space"), false));
             FCITX_ASSERT(cic->inputPanel().candidateList() == nullptr)
                 << "candidate window hidden while unfocused";
             FCITX_ASSERT(cic->inputPanel().preedit().toString().empty());
+            dic->focusOut();
 
             press(cUuid, Key(FcitxKey_Down)); /* returns focus and moves preserved list */
             auto list2 = cic->inputPanel().candidateList();

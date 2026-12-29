@@ -1063,6 +1063,7 @@ void scheduleEvent(Instance *instance) {
             tap(aUuid, Key("k"));
             tap(aUuid, Key("f"));
             FCITX_ASSERT(panelOf(aic).toString() == "\uac00");
+            aic->focusOut();
 
             auto bUuid = tf->call<ITestFrontend::createInputContext>("fe23d2b");
             auto *bic = instance->inputContextManager().findByUUID(bUuid);
@@ -1075,6 +1076,7 @@ void scheduleEvent(Instance *instance) {
             FCITX_ASSERT(panelOf(bic).toString() == "\uac00");
             FCITX_ASSERT(panelOf(aic).toString().empty())
                 << "unfocused context's preedit cleared, never committed";
+            bic->focusOut();
 
             /* Return to A: snapshot BackSpace from 가 to ㄱ, then f back to 가. */
             tap(aUuid, Key("BackSpace"));
@@ -1086,6 +1088,7 @@ void scheduleEvent(Instance *instance) {
             /* Candidate window survives focus switch and still selects. */
             FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(aUuid, Key(FcitxKey_F9), false));
             FCITX_ASSERT(aic->inputPanel().candidateList() && aic->inputPanel().candidateList()->size() > 1);
+            aic->focusOut();
             auto cUuid = tf->call<ITestFrontend::createInputContext>("fe23d2c");
             auto *cic = instance->inputContextManager().findByUUID(cUuid);
             FCITX_ASSERT(cic);
@@ -1095,6 +1098,7 @@ void scheduleEvent(Instance *instance) {
             FCITX_ASSERT(aic->inputPanel().candidateList() == nullptr)
                 << "candidate window hidden while the other context is active";
             FCITX_ASSERT(panelOf(aic).toString().empty());
+            cic->focusOut();
 
             tap(aUuid, Key(FcitxKey_Down)); /* refocuses A and moves preserved list */
             auto list = aic->inputPanel().candidateList();

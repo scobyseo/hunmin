@@ -933,8 +933,8 @@ TEST_F(IbusUiTest, FocusOutRetainsWordAndModeForReturn) {
     EXPECT_EQ(captured_.preedits.back().text, "가");
 
     /* Switch to Latin, type a word, lose focus again: composition and mode
-     * both survive the cycle. */
-    EXPECT_TRUE(Key(IBUS_KEY_space));
+     * both survive the cycle. The space boundary key itself passes through. */
+    EXPECT_FALSE(Key(IBUS_KEY_space));
     EXPECT_TRUE(Key(IBUS_KEY_Hangul));
     Type("r");
     captured_.commits.clear();
