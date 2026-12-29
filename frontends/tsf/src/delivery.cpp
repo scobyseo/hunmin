@@ -108,6 +108,57 @@ public:
         Post(kPendingDrain);
     }
     void FlushPending() override { Dispatch(); }
+    void ResumePending() override {
+        if (pendingWriteKind_ == kPendingNone)
+            return;
+        s_writer = this;
+        SetTimer(nullptr, kWriteTimerId, 10, WriteTimerProc);
+    }
+    void SaveState(DeliveryState *out) override {
+        if (!out)
+            return;
+        *out = DeliveryState();
+        out->saved = true;
+        out->hwnd = interimHwnd_;
+        out->preStart = preStart_;
+        out->preLen = preLen_;
+        out->pendingDeadCopy = pendingDeadCopy_;
+        out->pendingReplacement = pendingReplacement_;
+        out->pendingCandidateText = pendingCandidateText_;
+        out->pendingCandidateHas = pendingCandidateHas_;
+        out->pendingCandidateSeq = pendingCandidateSeq_;
+        out->pendingWriteKind = (int)pendingWriteKind_;
+        ClearState();
+    }
+    void RestoreState(const DeliveryState &in) override {
+        ClearState();
+        if (!in.saved)
+            return;
+        interimHwnd_ = (HWND)in.hwnd;
+        preStart_ = in.preStart;
+        preLen_ = in.preLen;
+        pendingDeadCopy_ = in.pendingDeadCopy;
+        pendingReplacement_ = in.pendingReplacement;
+        pendingCandidateText_ = in.pendingCandidateText;
+        pendingCandidateHas_ = in.pendingCandidateHas;
+        pendingCandidateSeq_ = in.pendingCandidateSeq;
+        pendingWriteKind_ = (PendingWrite)in.pendingWriteKind;
+        if (pendingWriteKind_ != kPendingNone)
+            ResumePending();
+    }
+    void ClearState() override {
+        if (pendingWriteKind_ != kPendingNone)
+            KillTimer(nullptr, kWriteTimerId);
+        pendingWriteKind_ = kPendingNone;
+        pendingDeadCopy_.clear();
+        pendingReplacement_.clear();
+        pendingCandidateText_.clear();
+        pendingCandidateHas_ = false;
+        pendingCandidateSeq_ = 0;
+        preStart_ = 0;
+        preLen_ = 0;
+        interimHwnd_ = nullptr;
+    }
     void CaptureDeadCopy(const std::wstring &copy) override {
         pendingDeadCopy_ = copy;
         preStart_ = 0;
@@ -239,11 +290,16 @@ public:
     void Dispatch() {
         if (pendingWriteKind_ == kPendingNone)
             return;
-        /* DESIGN §3.1: the timer/FlushPending path checks focus/context before
-         * refreshing or writing; a lost focus closes/hides instead of writing
-         * stale text. The shell runs the full focus-loss cleanup, which also
-         * cancels this pending state. */
+        /* FE23 2026-12-29 amendment (#518): a temporary focus loss (null
+         * focused document / keystroke focus loss) parks this pending
+         * operation until the same document returns; no write runs while
+         * unfocused. A focus move to a different document/context still runs
+         * the shell's discard cleanup so stale text never reaches it. */
         if (!core_->DeliveryHasFocus()) {
+            if (core_->DeliveryFocusIsTemporaryLoss()) {
+                KillTimer(nullptr, kWriteTimerId);
+                return;
+            }
             core_->OnDeliveryFocusLost();
             return;
         }

@@ -789,11 +789,11 @@ TEST_F(LegacyTest, MockEditChannelRecordsTheInterimWrites) {
     LegacyTeardown();
 }
 
-/* Issue #512 follow-up: a host termination's pending dead-copy capture is
- * part of the interim pending state. Losing focus without the OnSetFocus
- * cleanup callback runs the Dispatch focus guard; the pending dead copy is
- * cleared so a later write in a new document does not delete its text. */
-TEST_F(LegacyTest, FocusGuardCleanupClearsPendingDeadCopy) {
+/* FE23 2026-12-29 amendment (#518): a host termination's pending dead-copy
+ * capture belongs to the old document. Switching to a new document parks the
+ * old state (pending dead copy included) and gives the new document fresh
+ * delivery state, so new-document writes never delete the new control's text. */
+TEST_F(LegacyTest, FocusGuardSwitchToNewDocumentPreservesNewText) {
     LegacyBegin();
     if (HasFatalFailure()) {
         Teardown();
@@ -801,32 +801,40 @@ TEST_F(LegacyTest, FocusGuardCleanupClearsPendingDeadCopy) {
     }
     KeyTerminating((WPARAM)'D'); /* host termination flips to interim, queues dead-copy write */
     ASSERT_TRUE(Snap().legacyMode) << "first mid-word termination must flip to the interim path";
-    ASSERT_EQ(CtrlText(ctrl), std::wstring()) << "nothing was flushed before focus loss";
+    ASSERT_EQ(CtrlText(ctrl), std::wstring()) << "nothing was flushed before the switch";
 
-    ASSERT_EQ(tm->SetFocus(nullptr), S_OK); /* no svc->OnSetFocus callback */
-    FlushDocWrites();
-    EXPECT_EQ(CtrlText(ctrl), std::wstring()) << "focus-guarded dispatch must not write/remove anything";
+    /* A genuine new document: the old document is parked with its pending
+     * dead-copy write; the new document's delivery state starts empty. */
+    tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dm2 = new tsfmock::MockDocumentMgr(ctx2);
+    ASSERT_EQ(tm->SetFocus(dm2), S_OK);
+    FlushDocWrites(); /* Dispatch focus guard sees a non-temporary focus move */
+    EXPECT_EQ(CtrlText(ctrl), std::wstring()) << "switching documents wrote nothing into the control";
 
-    /* Model a new document's text in the control and restore focus. */
+    /* Model the new document's text in the control and compose there. */
     SetWindowTextW(ctrl, L"AB");
     SendMessageW(ctrl, EM_SETSEL, 2, 2);
-    ASSERT_EQ(tm->SetFocus(dm), S_OK);
-    FlushDocWrites();
     ASSERT_EQ(CtrlText(ctrl), std::wstring(L"AB"));
 
-    KeyTerminating((WPARAM)'L');
+    BOOL eat = FALSE;
+    svc->OnTestKeyDown(ctx2, (WPARAM)'L', 0, &eat);
+    svc->OnKeyDown(ctx2, (WPARAM)'L', 0, &eat);
+    if (Snap().composition)
+        svc->OnCompositionTerminated(tsfmock::MockContext::kCookie, nullptr);
     FlushDocWrites();
     const std::wstring after = CtrlText(ctrl);
     ASSERT_GE(after.size(), (size_t)3) << "the new key composed after the new document text";
     EXPECT_EQ(after.compare(0, 2, L"AB"), 0)
         << "a stale pendingDeadCopy_ must not delete the new control's text: " << wideToUtf8(after);
+    ctx2->Release();
+    dm2->Release();
     LegacyTeardown();
 }
 
-/* Issue #512 follow-up: a queued interim Hanja replacement drain is cancelled
- * by the Dispatch focus guard; pendingReplacement_ is cleared so a later
- * boundary drain in a new document does not write the old Hanja over it. */
-TEST_F(LegacyTest, FocusGuardCleanupClearsPendingReplacement) {
+/* FE23 2026-12-29 amendment (#518): a queued interim Hanja replacement drain
+ * belongs to the old document; a new document gets fresh state and its own
+ * boundary drain cannot write the old Hanja over the new word. */
+TEST_F(LegacyTest, FocusGuardSwitchToNewDocumentDoesNotReplayReplacement) {
     LegacyBegin();
     if (HasFatalFailure()) {
         Teardown();
@@ -850,27 +858,35 @@ TEST_F(LegacyTest, FocusGuardCleanupClearsPendingReplacement) {
     ASSERT_EQ(CtrlText(ctrl), word) << "the replacement is still pending";
     const std::wstring docBefore = CtrlText(ctrl);
 
-    ASSERT_EQ(tm->SetFocus(nullptr), S_OK); /* no svc->OnSetFocus callback */
-    FlushDocWrites();
-    EXPECT_EQ(CtrlText(ctrl), docBefore) << "focus-guarded dispatch cancelled the replacement drain";
+    tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dm2 = new tsfmock::MockDocumentMgr(ctx2);
+    ASSERT_EQ(tm->SetFocus(dm2), S_OK);
+    FlushDocWrites(); /* non-temporary focus move parks the old document */
+    EXPECT_EQ(CtrlText(ctrl), docBefore) << "switching documents wrote nothing into the control";
 
-    /* New document content, then a new word + boundary: a stale replacement
-     * must not overwrite the new span. */
+    /* New document content, then a new word + boundary: the old replacement
+     * belongs to the parked old document and cannot overwrite the new span. */
     SetWindowTextW(ctrl, L"AB");
     SendMessageW(ctrl, EM_SETSEL, 2, 2);
-    ASSERT_EQ(tm->SetFocus(dm), S_OK);
-    FlushDocWrites();
     ASSERT_EQ(CtrlText(ctrl), std::wstring(L"AB"));
 
-    KeyTerminating((WPARAM)'K');
+    BOOL eat = FALSE;
+    svc->OnTestKeyDown(ctx2, (WPARAM)'K', 0, &eat);
+    svc->OnKeyDown(ctx2, (WPARAM)'K', 0, &eat);
+    if (Snap().composition)
+        svc->OnCompositionTerminated(tsfmock::MockContext::kCookie, nullptr);
     FlushDocWrites();
     ASSERT_GT(CtrlText(ctrl).size(), (size_t)2) << "the new key created a live span";
-    Key(VK_SPACE);
+    BOOL spaceEat = FALSE;
+    svc->OnTestKeyDown(ctx2, VK_SPACE, 0, &spaceEat);
+    svc->OnKeyDown(ctx2, VK_SPACE, 0, &spaceEat);
     FlushDocWrites();
     const std::wstring after = CtrlText(ctrl);
     EXPECT_EQ(after.compare(0, 2, L"AB"), 0) << "new document text preserved";
     EXPECT_EQ(after.find(hanjaWide[0]), std::wstring::npos)
         << "stale pendingReplacement_ overwrote the new word: " << wideToUtf8(after);
     EXPECT_GT(after.size(), (size_t)2) << "the new word survived the boundary drain";
+    ctx2->Release();
+    dm2->Release();
     LegacyTeardown();
 }

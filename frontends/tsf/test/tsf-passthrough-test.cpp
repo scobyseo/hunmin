@@ -202,6 +202,55 @@ TEST_F(PassthroughBoundaryTest, FocusSwitchWithinTheSameDocumentStillReAdopts) {
     Teardown();
 }
 
+/* FE23 2026-12-29 amendment (#518): switching to another document/app keeps
+ * the first document's layer and BackSpace snapshot history; the other document
+ * gets fresh isolated state, and returning continues A with typing/BackSpace. */
+TEST_F(PassthroughBoundaryTest, DifferentDocumentSwitchRetainsAForReturnContinuation) {
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin();
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    Type("rks"); /* dubeolsik: 간 composing */
+    ASSERT_EQ(Snap().display, utf8Of("간"));
+    const std::wstring aDoc = ctx->doc;
+    const int aEnds = ctx->compositionEnds;
+
+    /* Switch to another document B; B is fresh and cannot see A's word. */
+    tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+    EXPECT_TRUE(Snap().display.empty()) << "B starts with fresh state, not A's word";
+    BOOL testEat = FALSE, downEat = FALSE;
+    svc->OnTestKeyDown(ctxB, 'D', 0, &testEat);
+    svc->OnKeyDown(ctxB, 'D', 0, &downEat);
+    EXPECT_TRUE(testEat);
+    EXPECT_TRUE(downEat);
+    const std::wstring bDisplay = Snap().display;
+    EXPECT_FALSE(bDisplay.empty());
+    EXPECT_NE(bDisplay, utf8Of("간"));
+    EXPECT_EQ(ctx->doc, aDoc) << "B's typing did not change A's document";
+    EXPECT_EQ(ctx->compositionEnds, aEnds) << "A's composition stayed live while away";
+
+    /* Return to A: the same composition/word/snapshots continue. */
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    EXPECT_EQ(Snap().display, utf8Of("간"));
+    BOOL backEat = FALSE;
+    Key(VK_BACK, &backEat);
+    EXPECT_TRUE(backEat) << "BackSpace pops the preserved snapshot";
+    EXPECT_EQ(Snap().display, utf8Of("가"));
+    BOOL sEat = FALSE;
+    Key((WPARAM)'S', &sEat);
+    EXPECT_TRUE(sEat);
+    EXPECT_EQ(Snap().display, utf8Of("간"));
+    EXPECT_EQ(ctx->compositionEnds, aEnds) << "A's composition was never ended/recreated by the switch";
+
+    tm->SetFocus(nullptr);
+    dmB->Release();
+    ctxB->Release();
+    Teardown();
+}
+
 /* Issue #420 (tier F1): the recorded run was keys arriving for a document
  * whose context was not the top of the focused document manager (the live log
  * shows TM-OnSetFocus alternating between two document managers and every key
@@ -254,22 +303,25 @@ TEST_F(PassthroughBoundaryTest, KeysForAnUnfocusedDocumentPassThroughAndAreNotBu
     Teardown();
 }
 
-/* Issue #420: when keystroke focus leaves the TIP with a word in flight, the
- * word's composition state ends without writing it, keys that arrive while it
- * is gone pass through unchanged, and focus returning starts clean. */
-TEST_F(PassthroughBoundaryTest, KeystrokeFocusLossDiscardsInFlightWordWithoutWriting) {
+/* FE23 2026-12-29 amendment (#518): temporary keystroke focus loss (another
+ * app/window) keeps the same editor's word, composition and snapshot history;
+ * keys while unfocused still pass through (TSF20), and the same editor's return
+ * continues with typing/BackSpace. */
+TEST_F(PassthroughBoundaryTest, KeystrokeFocusLossRetainsInFlightWordForReturn) {
     _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
     Begin();
     ASSERT_EQ(tm->SetFocus(dm), S_OK);
-    Type("r"); /* dubeolsik: ㄱ composing */
-    ASSERT_FALSE(Snap().display.empty()) << "a word is in flight before focus leaves";
+    Type("rk"); /* dubeolsik: 가 composing */
+    ASSERT_EQ(Snap().display, utf8Of("가")) << "a word is in flight before focus leaves";
     ASSERT_EQ(ctx->compositionStarts, 1);
+    const std::wstring docBefore = ctx->doc;
+    const int endsBefore = ctx->compositionEnds;
 
     svc->OnSetFocus(FALSE); /* ITfKeyEventSink::OnSetFocus(FALSE) */
-    EXPECT_TRUE(Snap().display.empty()) << "the in-flight word was discarded, not kept";
-    EXPECT_EQ(ctx->compositionEnds, 1) << "the live composition was ended";
-    EXPECT_TRUE(ctx->compositionText.empty()) << "it ended without writing the word";
-    EXPECT_TRUE(ctx->doc.empty()) << "nothing was delivered to the document";
+    EXPECT_EQ(Snap().display, utf8Of("가")) << "the in-flight word survives temporary focus loss";
+    EXPECT_EQ(ctx->compositionEnds, endsBefore) << "the live composition is not ended";
+    EXPECT_TRUE(ctx->compositionActive);
+    EXPECT_EQ(ctx->doc, docBefore) << "focus loss writes nothing";
 
     for (WPARAM vk : {WPARAM('H'), WPARAM('F')}) {
         BOOL testEat = TRUE, downEat = TRUE;
@@ -281,56 +333,56 @@ TEST_F(PassthroughBoundaryTest, KeystrokeFocusLossDiscardsInFlightWordWithoutWri
             ++ctx->keyForwards;
     }
     EXPECT_EQ(ctx->keyForwards, 2) << "keys while the keystroke sink has no focus pass through";
-    EXPECT_TRUE(Snap().display.empty()) << "no unfocused key was composed";
+    EXPECT_EQ(Snap().display, utf8Of("가")) << "no unfocused key disturbed the preserved word";
 
     svc->OnSetFocus(TRUE);
     BOOL testEat = TRUE, downEat = TRUE;
-    svc->OnTestKeyDown(ctx, 'S', 0, &testEat);
-    svc->OnKeyDown(ctx, 'S', 0, &downEat);
-    EXPECT_EQ(testEat, TRUE);
+    svc->OnTestKeyDown(ctx, VK_BACK, 0, &testEat);
+    svc->OnKeyDown(ctx, VK_BACK, 0, &downEat);
+    EXPECT_EQ(testEat, TRUE) << "BackSpace on return pops the preserved snapshot";
     EXPECT_EQ(downEat, TRUE);
-    EXPECT_EQ(ctx->compositionStarts, 2) << "the first focused key starts a fresh composition";
-    EXPECT_EQ(Snap().display, utf8Of("\xE3\x84\xB4"))
-        << "one fresh character, not the discarded word released later";
-    EXPECT_TRUE(Snap().finished.empty()) << "nothing buffered from before focus left";
+    EXPECT_EQ(Snap().display, utf8Of("ㄱ")) << "BackSpace popped the last key on the preserved stack";
+    BOOL kEat = FALSE;
+    Key((WPARAM)'K', &kEat);
+    EXPECT_TRUE(kEat);
+    EXPECT_EQ(Snap().display, utf8Of("가")) << "typing continues the same word after return";
+    EXPECT_EQ(ctx->compositionStarts, 1) << "the same composition continued, no fresh composition";
     Teardown();
 }
 
-/* Issue #512 / TSF20: the thread manager's null focus loss (window switch to
- * another app/thread) must discard the in-flight word and end the composition
- * empty without writing it, and be idempotent with the key-sink
- * OnSetFocus(FALSE) path. */
-TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossDiscardsInFlightWordWithoutWriting) {
+/* FE23 2026-12-29 amendment (#518): thread-manager null focus loss (a
+ * temporary window switch) retains the same editor's word and is idempotent
+ * with the key-sink OnSetFocus(FALSE) path; unfocused keys still pass through
+ * untouched (TSF20). */
+TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossRetainsInFlightWordWithoutWriting) {
     _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
     Begin();
     ASSERT_EQ(tm->SetFocus(dm), S_OK);
-    Type("r"); /* dubeolsik: ㄱ composing */
-    ASSERT_FALSE(Snap().display.empty()) << "a word is in flight before focus leaves";
+    Type("rk"); /* dubeolsik: 가 composing */
+    ASSERT_EQ(Snap().display, utf8Of("가")) << "a word is in flight before focus leaves";
     ASSERT_EQ(ctx->compositionStarts, 1);
     const int endsBefore = ctx->compositionEnds;
     const size_t insertsBefore = ctx->insertions.size();
+    const std::wstring docBefore = ctx->doc;
 
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
-    EXPECT_TRUE(Snap().display.empty()) << "the in-flight word was discarded";
-    EXPECT_TRUE(Snap().finished.empty());
-    EXPECT_TRUE(Snap().composing.empty());
-    EXPECT_EQ(Snap().composition, nullptr);
-    EXPECT_EQ(ctx->compositionEnds, endsBefore + 1) << "the live composition was ended";
-    EXPECT_TRUE(ctx->compositionText.empty()) << "it ended empty";
-    EXPECT_FALSE(ctx->compositionActive);
-    EXPECT_TRUE(ctx->doc.empty()) << "nothing was delivered to the document";
+    EXPECT_EQ(Snap().display, utf8Of("가")) << "the in-flight word survives temporary focus loss";
+    EXPECT_EQ(Snap().composition, static_cast<ITfComposition *>(nullptr) == Snap().composition ? nullptr : Snap().composition);
+    EXPECT_NE(Snap().composition, nullptr);
+    EXPECT_EQ(ctx->compositionEnds, endsBefore) << "the live composition is not ended";
+    EXPECT_TRUE(ctx->compositionActive);
+    EXPECT_EQ(ctx->doc, docBefore) << "focus loss writes nothing";
     EXPECT_EQ(ctx->insertions.size(), insertsBefore);
 
-    /* Repeating through either overload is a no-op: no second end, write or
-     * record transition. */
+    /* Repeating through either overload is a no-op. */
     svc->OnSetFocus(FALSE);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
-    EXPECT_EQ(ctx->compositionEnds, endsBefore + 1);
-    EXPECT_TRUE(ctx->doc.empty());
+    EXPECT_EQ(ctx->compositionEnds, endsBefore);
+    EXPECT_EQ(ctx->doc, docBefore);
     EXPECT_EQ(ctx->insertions.size(), insertsBefore);
 
     /* While the thread manager reports no focused document, TSF20 keys still
-     * pass through untouched. */
+     * pass through untouched and do not alter the preserved layer. */
     ASSERT_EQ(tm->SetFocus(nullptr), S_OK);
     for (WPARAM vk : {WPARAM('H'), WPARAM('F')}) {
         BOOL testEat = TRUE, downEat = TRUE;
@@ -342,28 +394,28 @@ TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossDiscardsInFlightWordWithou
             ++ctx->keyForwards;
     }
     EXPECT_EQ(ctx->keyForwards, 2);
-    EXPECT_TRUE(ctx->doc.empty());
+    EXPECT_EQ(ctx->doc, docBefore);
+    EXPECT_EQ(Snap().display, utf8Of("가"));
     Teardown();
 }
 
-/* Issue #512: after a null focus loss, returning to the SAME context must not
- * release the discarded buffer; the first focused key starts one fresh
- * character. */
-TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossThenSameContextStartsFreshComposition) {
+/* FE23 2026-12-29 amendment (#518): after a null focus loss, returning to the
+ * SAME context continues the preserved word and composition. */
+TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossThenSameContextContinuesComposition) {
     _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
     Begin();
     ASSERT_EQ(tm->SetFocus(dm), S_OK);
-    Type("dks"); /* 안 plus an in-flight ㄴ */
-    ASSERT_FALSE(Snap().display.empty());
+    Type("rk"); /* 가 composing */
+    ASSERT_EQ(Snap().display, utf8Of("가"));
     const int startsBefore = ctx->compositionStarts;
     const int endsBefore = ctx->compositionEnds;
 
     tm->SetFocus(nullptr);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
-    ASSERT_TRUE(ctx->doc.empty());
-    ASSERT_EQ(ctx->compositionEnds, endsBefore + 1);
+    EXPECT_EQ(Snap().display, utf8Of("가"));
+    EXPECT_EQ(ctx->compositionEnds, endsBefore);
 
-    /* Focus returns to the same document/context. */
+    /* Focus returns to the same document/context and typing continues. */
     ASSERT_EQ(tm->SetFocus(dm), S_OK);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(dm), nullptr);
     BOOL testEat = TRUE, downEat = TRUE;
@@ -371,18 +423,18 @@ TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossThenSameContextStartsFresh
     svc->OnKeyDown(ctx, 'S', 0, &downEat);
     EXPECT_EQ(testEat, TRUE);
     EXPECT_EQ(downEat, TRUE);
-    EXPECT_EQ(ctx->compositionStarts, startsBefore + 1) << "the return key starts one fresh composition";
-    EXPECT_EQ(Snap().display, utf8Of("\xE3\x84\xB4")) << "one fresh character, not the discarded word";
-    EXPECT_TRUE(Snap().finished.empty()) << "nothing buffered before focus left is released";
-    EXPECT_EQ(ctx->doc, utf8Of("\xE3\x84\xB4"));
-    EXPECT_EQ(ctx->compositionText, utf8Of("\xE3\x84\xB4"));
+    EXPECT_EQ(ctx->compositionStarts, startsBefore) << "the existing composition continues";
+    EXPECT_EQ(Snap().display, utf8Of("간")) << "the return key continues from 가";
+    EXPECT_EQ(ctx->doc, utf8Of("간"));
+    EXPECT_EQ(ctx->compositionText, utf8Of("간"));
     Teardown();
 }
 
-/* Issue #512 / FE23: a host-fused note belongs to the discarded in-flight
- * state; null focus loss clears it, so a same-context return starts after the
- * document's own text instead of re-adopting and rewriting it. */
-TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossClearsFusedNoteOnSameContextReturn) {
+/* FE23 2026-12-29 amendment (#518): a host-fused note belongs to the same
+ * editor's in-flight state and survives a temporary app/window switch, so a
+ * same-context return re-adopts and replaces the fused copy instead of
+ * duplicating it. */
+TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossRetainsFusedNoteOnSameContextReturn) {
     _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
     Begin();
     ASSERT_EQ(tm->SetFocus(dm), S_OK);
@@ -396,7 +448,7 @@ TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossClearsFusedNoteOnSameConte
 
     tm->SetFocus(nullptr);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
-    EXPECT_TRUE(Snap().display.empty()) << "focus loss reset the layer";
+    EXPECT_FALSE(Snap().display.empty()) << "focus loss keeps the fused-word layer";
 
     ASSERT_EQ(tm->SetFocus(dm), S_OK);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(dm), nullptr);
@@ -405,7 +457,7 @@ TEST_F(PassthroughBoundaryTest, ThreadMgrNullFocusLossClearsFusedNoteOnSameConte
     svc->OnKeyDown(ctx, 'R', 0, &downEat);
     ASSERT_TRUE(testEat);
     ASSERT_TRUE(downEat);
-    EXPECT_EQ(ctx->doc.compare(0, fused.size(), fused), 0) << "the old fused note must not rewrite the document";
-    EXPECT_EQ(ctx->doc.size(), fused.size() + Snap().display.size()) << "the fresh composition lands after the old text";
+    EXPECT_EQ(ctx->doc, Snap().display) << "the preserved fused copy is replaced by the continued composition";
+    EXPECT_EQ(ctx->doc.size(), fused.size()) << "nothing is appended after the preserved fused copy";
     Teardown();
 }

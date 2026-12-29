@@ -168,9 +168,13 @@ struct TsfCore {
      * focused edit context to write into. Checked before a timer or
      * FlushPending runs a pending write/drain. */
     virtual bool DeliveryHasFocus() = 0;
-    /* Issue #512: the poster observed focus loss before its pending write ran;
-     * the shell discards the in-flight word/state exactly like a focus-loss
-     * callback so no late write or popup survives. */
+    /* FE23 2026-12-29 amendment (#518): distinguish a temporary focus loss
+     * (no focused document / keystroke focus loss) from a move to a different
+     * context/document. Temporary loss parks the same editor's state and
+     * pending interim operations until the same document returns. */
+    virtual bool DeliveryFocusIsTemporaryLoss() = 0;
+    /* A move to another context/document was observed without a focus callback:
+     * discard old state so no late write or popup reaches the new document. */
     virtual void OnDeliveryFocusLost() = 0;
 };
 
@@ -182,6 +186,22 @@ enum CandidateDeliveryResult {
     CandidateDeliveryAcceptedNow = 0,
     CandidateDeliveryQueued = 1,
     CandidateDeliveryRefused = 2
+};
+
+/* FE23 2026-12-29 amendment (#518): per-document parked delivery state.
+ * Native delivery has none; the interim path carries its span/control and any
+ * posted write/drain until the document returns. */
+struct DeliveryState {
+    bool saved = false;
+    void *hwnd = nullptr;
+    long preStart = 0;
+    size_t preLen = 0;
+    std::wstring pendingDeadCopy;
+    std::wstring pendingReplacement;
+    std::wstring pendingCandidateText;
+    bool pendingCandidateHas = false;
+    uint64_t pendingCandidateSeq = 0;
+    int pendingWriteKind = 0;
 };
 
 /* The mode-delivery seam (issue #119). The COMMON key handling classifies
@@ -253,8 +273,18 @@ struct Delivery {
      * cached-control bookkeeping) before it can write stale text into the old
      * or a new document. A queued candidate drain still reports
      * TsfCore::OnCandidateDrainResult(false, seq) exactly once so the
-     * selected round settles explicit UNKNOWN preserving sd. */
+     * selected round settles explicit UNKNOWN preserving sd. Used for explicit
+     * teardown and genuine context/document switches; a temporary app/window
+     * switch parks pending work and [ResumePending] re-arms it on return. */
     virtual void DiscardPendingState() {}
+    /* FE23 2026-12-29 amendment (#518): re-arm a parked posted operation after
+     * focus returns to the same document/context. */
+    virtual void ResumePending() {}
+    /* Park/restore a document's in-flight interim state across a switch to
+     * another document (no writes and no refusal callbacks while parked). */
+    virtual void SaveState(DeliveryState *out) { if (out) *out = DeliveryState(); }
+    virtual void RestoreState(const DeliveryState &in) { (void)in; }
+    virtual void ClearState() {}
     /* Backspace before a queued selected candidate settles: drop the queued
      * drain silently; the candidate flow settles backspace-undone itself. */
     virtual void DropPendingCandidateDrain() {}
@@ -329,6 +359,12 @@ struct CandBackend {
 struct Candidates {
     virtual ~Candidates() = default;
     virtual bool Active() const = 0;
+    /* FE23 2026-12-29 amendment (#518): the document this candidate flow
+     * belongs to is no longer active. Stop its deferred mixed work and hide
+     * its windows without settling, clearing or writing anything; the
+     * matching ResumeFromInactive brings the preserved state back on return. */
+    virtual void ParkForInactive() {}
+    virtual void ResumeFromInactive() {}
     virtual void Open(ITfContext *pic) = 0;
     virtual void Close() = 0;
     /* A boundary arrived while a FE21 conversion is live: end it keeping what
@@ -515,6 +551,7 @@ public:
     void OnDeliverySettled(ITfContext *pic) override;
     void OnCandidateDrainResult(bool accepted, uint64_t seq) override;
     bool DeliveryHasFocus() override;
+    bool DeliveryFocusIsTemporaryLoss() override;
     void OnDeliveryFocusLost() override;
     int ApplyCandidateJudgement(ITfContext *pic, int language) override;
     /* CandBackend */
@@ -596,7 +633,34 @@ private:
     void LoadToggleKeys(const HunminTsfConfig &cfg);
     void LoadHanjaKey(const HunminTsfConfig &cfg);
     void RebuildLayer();
+    void BuildLayer();
     void PublishHostState();
+
+    /* FE23 2026-12-29 amendment (#518): per-document composing state keyed by
+     * document manager. The active document's fields stay in the service
+     * members below; a switch parks them here and restores them on return. */
+    struct DocState {
+        ITfDocumentMgr *docMgr = nullptr;
+        ITfContext *lastCtx = nullptr;
+        hunmin_buffered_preedit *preedit = nullptr;
+        std::unique_ptr<Candidates> cand;
+        ITfComposition *composition = nullptr;
+        ITfContext *compCtx = nullptr;
+        std::wstring compText;
+        std::wstring conversionDisplay;
+        std::wstring hostFusedCopy;
+        bool hostInsertPending = false;
+        bool hangulMode = true;
+        DeliveryState delivery;
+        ~DocState();
+    };
+    std::vector<std::unique_ptr<DocState>> retainedDocs_;
+    std::unique_ptr<DocState> ParkActiveDoc(ITfDocumentMgr *docMgr);
+    void LoadDocState(std::unique_ptr<DocState> state);
+    void CreateFreshDocState(ITfContext *pic, ITfDocumentMgr *docMgr, bool mode);
+    std::unique_ptr<DocState> TakeRetainedDoc(ITfDocumentMgr *docMgr);
+    void DisposeRetainedDocs();
+    void SwitchDocumentContext(ITfContext *pic);
 
     bool IsModeToggle(WPARAM wParam);
     /* The same key with ANY modifiers held: the compound press's entry point. */

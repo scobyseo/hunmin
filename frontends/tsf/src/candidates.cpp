@@ -139,6 +139,8 @@ public:
         }
     }
 
+    bool parked_ = false; /* FE23: this document is parked while another is active */
+
     /* --- Hanja flow state (existing; Hanja only) --- */
     bool candActive_ = false;
     int candCount_ = 0;
@@ -893,7 +895,26 @@ public:
         if (!restoreOnly) ScheduleMixed();
     }
 
-    void PollMixed() override { DrainMixedReady(); }
+    void PollMixed() override {
+        if (parked_)
+            return;
+        DrainMixedReady();
+    }
+    void ParkForInactive() override {
+        parked_ = true;
+        InvalidateMixed();
+        candWnd_.Hide();
+    }
+    void ResumeFromInactive() override {
+        if (!parked_)
+            return;
+        parked_ = false;
+        ITfContext *pic = backend_ ? backend_->LastCtx() : nullptr;
+        if (pic && suggestActive_)
+            UpdateSuggestionWindow();
+        else if (pic && candActive_)
+            Update(pic);
+    }
 
     void OnKeyDeliverySettled(ITfContext *pic, bool restoreOnly = false) override {
         InvalidateMixed();

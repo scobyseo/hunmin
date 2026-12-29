@@ -1249,24 +1249,31 @@ TEST_F(SuggestionTest, AutoswitchBoundaryOutcomeAndToggleModeCoreOrdering) {
     Teardown();
 }
 
-/* 10. Focus loss/Deactivate cancel a queued interim candidate drain and settle
- * explicit UNKNOWN preserving sd (selected). */
-TEST_F(SuggestionTest, FocusLossSettlesSelectedPendingUnknownPreservingSd) {
+/* 10. FE23 2026-12-29 amendment (#518): temporary focus loss defers a queued
+ * interim candidate drain; returning to the same editor completes it as the
+ * selected delivery (kept), instead of cancelling it into UNKNOWN. */
+TEST_F(SuggestionTest, FocusLossRetainsSelectedPendingAndDrainsOnReturn) {
     BeginSug("sin3-p2-basic", true);
     TypeSug("k");
     ASSERT_TRUE(Snap().suggestActive);
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0)); /* queued, selected-uncommitted */
     const std::string before = utf8(ctrl_.doc());
-    svc->OnSetFocus(FALSE); /* focus loss before drain */
-    Flush(); /* later drain must not overwrite unknown with kept nor write */
-    EXPECT_EQ(utf8(ctrl_.doc()), before) << "focus loss cancelled the queued candidate drain";
-    EXPECT_GT(Snap().suggestRefusedDeliveries, 0u);
+    const uint64_t refusedBefore = Snap().suggestRefusedDeliveries;
+    svc->OnSetFocus(FALSE); /* temporary focus loss before drain */
+    Flush(); /* no write while unfocused */
+    EXPECT_EQ(utf8(ctrl_.doc()), before) << "focus loss must not write the queued span";
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore)
+        << "temporary focus loss must not refuse the preserved drain";
+    svc->OnSetFocus(TRUE);
+    Flush();
+    EXPECT_NE(utf8(ctrl_.doc()), before) << "the preserved drain completes on return";
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore);
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
     const hunmin_suggestion_record *rec = LatestRank(r, 0);
     ASSERT_NE(rec, nullptr);
-    EXPECT_STREQ("unknown", rec->oc);
+    EXPECT_STREQ("kept", rec->oc);
     EXPECT_TRUE(rec->has_sd);
 #endif
     Teardown();
@@ -1308,20 +1315,33 @@ TEST_F(SuggestionTest, QueuedInterimCandidateDrainCancelledOnLifecyclePaths) {
         tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
         tsfmock::MockDocumentMgr *dm2 = new tsfmock::MockDocumentMgr(ctx2);
         svc->OnSetFocus(dm2, nullptr);
+        Flush();
+        EXPECT_EQ(utf8(ctrl_.doc()), before) << "different-document switch parks the queued candidate drain";
+#ifdef HUNMIN_SUGGESTION_RECORD
+        {
+            RingView r = ReadRing();
+            ASSERT_TRUE(r.ok);
+            const hunmin_suggestion_record *r0 = LatestRank(r, 0);
+            ASSERT_NE(r0, nullptr);
+            EXPECT_STREQ("pending", r0->oc) << "different-document switch preserves the old document's drain";
+        }
+#endif
+        // Returning to the first document restores and completes the drain.
+        svc->OnSetFocus(dm, nullptr);
+        Flush();
+        EXPECT_NE(utf8(ctrl_.doc()), before) << "preserved drain completes on return";
+#ifdef HUNMIN_SUGGESTION_RECORD
+        {
+            RingView r = ReadRing();
+            ASSERT_TRUE(r.ok);
+            const hunmin_suggestion_record *r0 = LatestRank(r, 0);
+            ASSERT_NE(r0, nullptr);
+            EXPECT_STREQ("kept", r0->oc);
+        }
+#endif
         ctx2->Release();
         dm2->Release();
     }
-    Flush();
-    EXPECT_EQ(utf8(ctrl_.doc()), before) << "different-document context switch cancelled the queued candidate drain";
-#ifdef HUNMIN_SUGGESTION_RECORD
-    {
-        RingView r = ReadRing();
-        ASSERT_TRUE(r.ok);
-        const hunmin_suggestion_record *r0 = LatestRank(r, 0);
-        ASSERT_NE(r0, nullptr);
-        EXPECT_STREQ("unknown", r0->oc);
-    }
-#endif
     Teardown();
 
     before = queueDrain();
@@ -1772,7 +1792,7 @@ TEST_F(SuggestionTest, InterimSelectKeyLatencyAttributesCandidateDrain) {
 #endif
 }
 
-TEST_F(SuggestionTest, InterimLatencyAbandonedOnFocusLoss) {
+TEST_F(SuggestionTest, InterimLatencyAbandonedOnDeactivate) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     _putenv_s("HUNMIN_TSF_CANDIDATE_LAT", "1");
     const std::string logDir = (localApp_ / "logs-abandon").string();
@@ -1783,7 +1803,7 @@ TEST_F(SuggestionTest, InterimLatencyAbandonedOnFocusLoss) {
     BOOL eat = FALSE;
     Key('K', &eat); /* OnKeyDown posts InterimWrite; do not flush it */
     EXPECT_TRUE(eat);
-    svc->OnSetFocus(FALSE); /* abandon before the drain completes */
+    svc->Deactivate(); /* explicit teardown abandons before the drain completes */
     Teardown();
     std::ifstream lf(logDir + "\\tsf-candidate-lat.log", std::ios::binary);
     ASSERT_TRUE(lf.good());
@@ -2263,37 +2283,40 @@ TEST_F(SuggestionTest, QueuedCandidateBackspaceUndoneDiscardsPending) {
 #endif
 }
 
-/* 19. Issue #512 / TSF20: null thread-manager focus loss (window switch to
- * another app/thread) discards the in-flight word, ends the composition empty,
- * cleans layer/display, settles the pending FE25 round UNKNOWN and hides the
- * suggestion; a repeated focus loss through either overload is a no-op. */
-TEST_F(SuggestionTest, NullThreadFocusLossDiscardsAndCleansSuggestionState) {
+/* 19. FE23 2026-12-29 amendment (#518): null thread-manager focus loss
+ * (temporary window switch) keeps the in-flight word, composition, suggestion
+ * and pending FE25 round; repeated focus loss is a no-op, and the same context
+ * can continue/choose on return. */
+TEST_F(SuggestionTest, NullThreadFocusLossRetainsSuggestionAndCompositionForReturn) {
     BeginSug("sin3-p2-basic");
     TypeSug("kfh");
     ASSERT_TRUE(Snap().suggestActive);
     ASSERT_TRUE(ctx->compositionActive);
     ASSERT_FALSE(ctx->compositionText.empty());
+    const HunminTsfSnapshot before = Snap();
+    const std::wstring docBefore = ctx->doc;
+    const std::wstring compBefore = ctx->compositionText;
     const int endsBefore = ctx->compositionEnds;
     const size_t insertsBefore = ctx->insertions.size();
 #ifdef HUNMIN_SUGGESTION_RECORD
     ASSERT_GT(ReadRing().records.size(), (size_t)0);
 #endif
 
+    ASSERT_EQ(tm->SetFocus(nullptr), S_OK);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
     HunminTsfSnapshot s = Snap();
-    EXPECT_TRUE(s.display.empty());
-    EXPECT_TRUE(s.finished.empty());
-    EXPECT_TRUE(s.composing.empty());
-    EXPECT_EQ(s.composition, nullptr);
-    EXPECT_FALSE(s.suggestActive);
-    EXPECT_EQ(s.suggestShownCount, 0);
-    EXPECT_TRUE(s.suggestRows.empty());
-    EXPECT_FALSE(s.candActive);
-    EXPECT_FALSE(s.candConverting);
-    EXPECT_EQ(ctx->compositionEnds, endsBefore + 1) << "the live composition ended";
-    EXPECT_TRUE(ctx->compositionText.empty()) << "it ended empty, not with the word";
-    EXPECT_FALSE(ctx->compositionActive);
-    EXPECT_TRUE(ctx->doc.empty()) << "no document write on focus loss";
+    EXPECT_EQ(s.display, before.display);
+    EXPECT_EQ(s.finished, before.finished);
+    EXPECT_EQ(s.composing, before.composing);
+    EXPECT_EQ(s.composition, before.composition);
+    EXPECT_NE(s.composition, nullptr);
+    EXPECT_TRUE(s.suggestActive);
+    EXPECT_EQ(s.suggestShownCount, before.suggestShownCount);
+    EXPECT_EQ(s.suggestRows, before.suggestRows);
+    EXPECT_EQ(ctx->compositionEnds, endsBefore) << "the live composition is not ended";
+    EXPECT_EQ(ctx->compositionText, compBefore);
+    EXPECT_TRUE(ctx->compositionActive);
+    EXPECT_EQ(ctx->doc, docBefore) << "focus loss writes nothing";
     EXPECT_EQ(ctx->insertions.size(), insertsBefore);
 #ifdef HUNMIN_SUGGESTION_RECORD
     {
@@ -2301,31 +2324,29 @@ TEST_F(SuggestionTest, NullThreadFocusLossDiscardsAndCleansSuggestionState) {
         ASSERT_TRUE(r.ok);
         const hunmin_suggestion_record *r0 = LatestRank(r, 0);
         ASSERT_NE(r0, nullptr);
-        EXPECT_STREQ("unknown", r0->oc) << "pending suggestion settles explicit UNKNOWN";
+        EXPECT_STREQ("pending", r0->oc) << "pending suggestion survives focus loss";
     }
 #endif
     const uint64_t refusedBefore = Snap().suggestRefusedDeliveries;
     svc->OnSetFocus(FALSE); /* idempotent with the key-sink path */
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
-    EXPECT_EQ(ctx->compositionEnds, endsBefore + 1) << "no second composition end";
-    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore) << "no second settlement";
-    EXPECT_TRUE(ctx->doc.empty());
-#ifdef HUNMIN_SUGGESTION_RECORD
-    {
-        RingView r = ReadRing();
-        ASSERT_TRUE(r.ok);
-        const hunmin_suggestion_record *r0 = LatestRank(r, 0);
-        ASSERT_NE(r0, nullptr);
-        EXPECT_STREQ("unknown", r0->oc);
-    }
-#endif
+    EXPECT_EQ(ctx->compositionEnds, endsBefore) << "no composition end";
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore) << "no settlement/refusal";
+    EXPECT_EQ(ctx->doc, docBefore);
+    // Return to the same document/context: candidate selection continues.
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    ASSERT_TRUE(Snap().suggestActive);
+    ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0));
+    Flush();
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore);
     Teardown();
 }
 
-/* Issue #512: a live Hanja candidate window/session is candidate state too;
- * focus loss closes it, cancels its conversion display and ends the
- * composition empty without writing. */
-TEST_F(SuggestionTest, NullThreadFocusLossClosesHanjaCandidateWindow) {
+/* FE23 2026-12-29 amendment (#518): a live Hanja candidate window/session is
+ * candidate state too; temporary focus loss preserves it and the composition,
+ * and the same context can continue after return. */
+TEST_F(SuggestionTest, NullThreadFocusLossRetainsHanjaCandidateWindow) {
     _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
     BeginSug("sin3-p2-basic");
     TypeSug("kf");
@@ -2334,25 +2355,30 @@ TEST_F(SuggestionTest, NullThreadFocusLossClosesHanjaCandidateWindow) {
     ASSERT_TRUE(Snap().candActive);
     ASSERT_FALSE(Snap().suggestActive);
     ASSERT_TRUE(ctx->compositionActive);
+    const HunminTsfSnapshot before = Snap();
+    const std::wstring docBefore = ctx->doc;
     const int endsBefore = ctx->compositionEnds;
 
+    ASSERT_EQ(tm->SetFocus(nullptr), S_OK);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
     HunminTsfSnapshot s = Snap();
-    EXPECT_FALSE(s.candActive);
-    EXPECT_FALSE(s.candConverting);
-    EXPECT_TRUE(s.candRemaining.empty());
-    EXPECT_FALSE(s.suggestActive);
-    EXPECT_TRUE(s.display.empty());
-    EXPECT_EQ(ctx->compositionEnds, endsBefore + 1);
-    EXPECT_FALSE(ctx->compositionActive);
-    EXPECT_TRUE(ctx->compositionText.empty());
-    EXPECT_TRUE(ctx->doc.empty());
+    EXPECT_TRUE(s.candActive);
+    EXPECT_EQ(s.candCount, before.candCount);
+    EXPECT_EQ(s.display, before.display);
+    EXPECT_EQ(ctx->compositionEnds, endsBefore);
+    EXPECT_TRUE(ctx->compositionActive);
+    EXPECT_EQ(ctx->doc, docBefore);
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    Key(VK_ESCAPE); /* the preserved candidate flow still handles keys */
+    EXPECT_FALSE(Snap().candActive);
     Teardown();
 }
 
-/* Issue #512: a scheduled deferred mixed pass must not publish a late popup
- * after focus loss; PollMixed/FlushPending stays quiet. */
-TEST_F(SuggestionTest, NullThreadFocusLossStopsPendingMixedPublish) {
+/* FE23 2026-12-29 amendment (#518): a deferred mixed pass belongs to the same
+ * editor and survives temporary focus loss; returning and polling keeps the
+ * composing word intact. */
+TEST_F(SuggestionTest, NullThreadFocusLossRetainsPendingMixedWorkForReturn) {
     _putenv_s("HUNMIN_TSF_AUTOSWITCH", "1");
     _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
     _putenv_s("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", "8");
@@ -2363,15 +2389,17 @@ TEST_F(SuggestionTest, NullThreadFocusLossStopsPendingMixedPublish) {
     Key(HUNMIN_TSF_VIRTUAL_HANGEUL, &toggleEat);
     ASSERT_FALSE(Snap().hangulMode);
     TypeSug("samplejgs");
+    const HunminTsfSnapshot before = Snap();
+    ASSERT_FALSE(before.display.empty());
+    ASSERT_EQ(tm->SetFocus(nullptr), S_OK);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
-    EXPECT_FALSE(Snap().suggestActive);
-    EXPECT_TRUE(Snap().suggestRows.empty());
-    EXPECT_TRUE(Snap().display.empty());
+    EXPECT_EQ(Snap().display, before.display);
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
     for (int i = 0; i < 40; ++i) {
         Flush();
         Sleep(5);
-        EXPECT_FALSE(Snap().suggestActive) << "late mixed publish after focus loss at poll " << i;
-        EXPECT_TRUE(Snap().suggestRows.empty());
+        EXPECT_EQ(Snap().display, before.display) << "preserved display changed at poll " << i;
     }
     Teardown();
 }
@@ -2390,20 +2418,35 @@ TEST_F(SuggestionTest, FocusLossThenDifferentDocumentDoesNotInheritContextRing) 
     const double withRing = CandidateScoreOf(kGada);
     ASSERT_NE(withRing, baseline) << "fixture: chosen word changes the context score";
 
+    const HunminTsfSnapshot aBefore = Snap();
+    const std::string aDoc = utf8(ctx->doc);
+    ASSERT_EQ(tm->SetFocus(nullptr), S_OK);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
-    ASSERT_FALSE(Snap().suggestActive);
-    ASSERT_TRUE(Snap().display.empty());
+    EXPECT_EQ(Snap().display, aBefore.display);
+    EXPECT_TRUE(Snap().suggestActive) << "temporary focus loss preserves A's suggestion";
 
     tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
     tsfmock::MockDocumentMgr *dm2 = new tsfmock::MockDocumentMgr(ctx2);
     ASSERT_EQ(tm->SetFocus(dm2), S_OK);
     svc->OnSetFocus(dm2, nullptr);
+    EXPECT_TRUE(Snap().display.empty()) << "new document starts fresh";
     BOOL eat = FALSE;
     svc->OnTestKeyDown(ctx2, 'K', 0, &eat);
     svc->OnKeyDown(ctx2, 'K', 0, &eat);
     ASSERT_TRUE(Snap().suggestActive);
     EXPECT_NEAR(CandidateScoreOf(kGada), baseline, 1e-9)
-        << "old document context ring has no effect after focus loss + new document";
+        << "old document context ring has no effect in the new document";
+
+    // Returning to A restores A's preserved layer/word/candidate state; B's
+    // input did not contaminate it.
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    EXPECT_EQ(Snap().display, aBefore.display);
+    EXPECT_EQ(utf8(ctx->doc), aDoc);
+    // Candidate selection remains continuable on the preserved document too.
+    EXPECT_TRUE(Snap().suggestActive);
+    EXPECT_TRUE(svc->ChooseSuggestionAt(ctx, 0));
+    Flush();
 
     tm->SetFocus(nullptr);
     dm2->Release();
@@ -2411,10 +2454,10 @@ TEST_F(SuggestionTest, FocusLossThenDifferentDocumentDoesNotInheritContextRing) 
     Teardown();
 }
 
-/* Issue #512: null focus loss while an interim candidate drain is queued
- * cancels it, settles the selected round UNKNOWN preserving sd exactly once,
- * and never writes the old or a new document. */
-TEST_F(SuggestionTest, NullThreadFocusLossSettlesSelectedInterimPendingUnknownPreservingSd) {
+/* FE23 2026-12-29 amendment (#518): a queued selected interim candidate drain
+ * is deferred across temporary focus loss and completes as kept on return; it
+ * is not cancelled into UNKNOWN and writes nothing while unfocused. */
+TEST_F(SuggestionTest, NullThreadFocusLossRetainsSelectedPendingUntilReturn) {
     BeginSug("sin3-p2-basic", true);
     TypeSug("k");
     ASSERT_TRUE(Snap().suggestActive);
@@ -2422,45 +2465,39 @@ TEST_F(SuggestionTest, NullThreadFocusLossSettlesSelectedInterimPendingUnknownPr
     const std::string before = utf8(ctrl_.doc());
     const uint64_t refusedBefore = Snap().suggestRefusedDeliveries;
 
+    ASSERT_EQ(tm->SetFocus(nullptr), S_OK);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
     EXPECT_EQ(utf8(ctrl_.doc()), before) << "focus loss must not write the queued span";
     Flush();
-    EXPECT_EQ(utf8(ctrl_.doc()), before) << "later flush must not write the cancelled drain";
-    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore + 1)
-        << "candidate drain refusal reports exactly once";
-#ifdef HUNMIN_SUGGESTION_RECORD
-    {
-        RingView r = ReadRing();
-        ASSERT_TRUE(r.ok);
-        const hunmin_suggestion_record *rec = LatestRank(r, 0);
-        ASSERT_NE(rec, nullptr);
-        EXPECT_STREQ("unknown", rec->oc);
-        EXPECT_TRUE(rec->has_sd) << "sd preserved";
-    }
-#endif
-    svc->OnSetFocus(FALSE);
-    svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
+    EXPECT_EQ(utf8(ctrl_.doc()), before) << "flush while unfocused must not write";
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore)
+        << "temporary focus loss must not refuse the drain";
+
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
     Flush();
-    EXPECT_EQ(utf8(ctrl_.doc()), before);
-    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore + 1)
-        << "repeated focus loss must not settle a second time";
+    EXPECT_NE(utf8(ctrl_.doc()), before) << "the drain completes on return";
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore);
+    Flush();
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore)
+        << "a repeated flush never settles twice";
 #ifdef HUNMIN_SUGGESTION_RECORD
     {
         RingView r = ReadRing();
         ASSERT_TRUE(r.ok);
         const hunmin_suggestion_record *rec = LatestRank(r, 0);
         ASSERT_NE(rec, nullptr);
-        EXPECT_STREQ("unknown", rec->oc);
+        EXPECT_STREQ("kept", rec->oc);
         EXPECT_TRUE(rec->has_sd);
     }
 #endif
     Teardown();
 }
 
-/* Issue #512: focus loss cancels a queued regular interim write and a queued
- * boundary drain; a later FlushPending/Dispatch must not alter the old control
- * or a new document's control. */
-TEST_F(SuggestionTest, InterimPendingWriteAndDrainCancelledOnFocusLoss) {
+/* FE23 2026-12-29 amendment (#518): a queued regular interim write/boundary
+ * drain is parked over temporary focus loss, writes nothing while unfocused,
+ * and completes on return to the same editor/control. */
+TEST_F(SuggestionTest, InterimPendingWriteAndDrainDeferredUntilReturn) {
     /* Pending consumed key write (kPendingWrite). */
     BeginSug("sin3-p2-basic", true);
     BOOL eat = FALSE;
@@ -2468,14 +2505,16 @@ TEST_F(SuggestionTest, InterimPendingWriteAndDrainCancelledOnFocusLoss) {
     ASSERT_TRUE(eat);
     const std::wstring writeDocBefore = ctrl_.doc();
     const size_t writeCountBefore = ctrl_.writeCount();
+    ASSERT_EQ(tm->SetFocus(nullptr), S_OK);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
     Flush();
-    EXPECT_EQ(ctrl_.doc(), writeDocBefore) << "cancelled write must not alter the old document";
-    EXPECT_EQ(ctrl_.writeCount(), writeCountBefore) << "cancelled write must not run";
-    ctrl_.Reset(); /* model a new document's control */
+    EXPECT_EQ(ctrl_.doc(), writeDocBefore) << "parked write must not alter the document while unfocused";
+    EXPECT_EQ(ctrl_.writeCount(), writeCountBefore) << "parked write must not run while unfocused";
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
     Flush();
-    EXPECT_TRUE(ctrl_.doc().empty()) << "cancelled write must not alter the new document";
-    EXPECT_EQ(ctrl_.writeCount(), 0u);
+    EXPECT_EQ(ctrl_.writeCount(), writeCountBefore + 1) << "parked write completes on return";
+    EXPECT_NE(ctrl_.doc(), writeDocBefore);
     Teardown();
 
     /* Pending boundary drain (kPendingDrain). */
@@ -2486,17 +2525,19 @@ TEST_F(SuggestionTest, InterimPendingWriteAndDrainCancelledOnFocusLoss) {
     BOOL testEat = TRUE;
     TestKey(VK_SPACE, &testEat); /* test-phase boundary posts the drain */
     ASSERT_FALSE(testEat);
+    ASSERT_EQ(tm->SetFocus(nullptr), S_OK);
     svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
     Flush();
-    EXPECT_EQ(ctrl_.doc(), drainDocBefore) << "cancelled boundary drain must not alter the old document";
-    EXPECT_EQ(ctrl_.writeCount(), drainWritesBefore) << "cancelled boundary drain must not run";
-    ctrl_.Reset();
+    EXPECT_EQ(ctrl_.doc(), drainDocBefore) << "parked boundary drain must not alter the document while unfocused";
+    EXPECT_EQ(ctrl_.writeCount(), drainWritesBefore) << "parked boundary drain must not run while unfocused";
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
     Flush();
-    EXPECT_TRUE(ctrl_.doc().empty());
-    EXPECT_EQ(ctrl_.writeCount(), 0u);
+    EXPECT_TRUE(Snap().display.empty()) << "parked boundary drain completes on return";
+    EXPECT_EQ(ctrl_.writeCount(), drainWritesBefore);
     Teardown();
 
-    /* Same cleanup through the key-sink focus-loss overload. */
+    /* Key-sink focus loss defers the same way. */
     BeginSug("sin3-p2-basic", true);
     Key('K', &eat);
     ASSERT_TRUE(eat);
@@ -2506,117 +2547,109 @@ TEST_F(SuggestionTest, InterimPendingWriteAndDrainCancelledOnFocusLoss) {
     Flush();
     EXPECT_EQ(ctrl_.doc(), sinkDocBefore);
     EXPECT_EQ(ctrl_.writeCount(), sinkWritesBefore);
+    svc->OnSetFocus(TRUE);
+    Flush();
+    EXPECT_EQ(ctrl_.writeCount(), sinkWritesBefore + 1);
     Teardown();
 }
 
-/* Issue #512 follow-up: the posted delivery path's own focus guard. A pending
- * consumed-key write is queued, then focus leaves the thread manager WITHOUT
- * any OnSetFocus callback (tm->SetFocus(nullptr)); FlushPendingDocWrites must
- * take the DeliveryHasFocus()==false -> OnDeliveryFocusLost() branch, run the
- * shell cleanup and write nothing into the old or a freshly reset control. */
-TEST_F(SuggestionTest, DispatchFocusGuardCleansPendingInterimWrite) {
+/* FE23 2026-12-29 amendment (#518): the posted delivery path's focus guard
+ * parks a pending consumed-key write when focus leaves the thread manager
+ * without an OnSetFocus callback (tm->SetFocus(nullptr)), and runs it once
+ * focus returns to the same document. */
+TEST_F(SuggestionTest, DispatchFocusGuardDefersPendingInterimWriteUntilReturn) {
     BeginSug("sin3-p2-basic", true);
     ctrl_.Reset();
     BOOL eat = FALSE;
     Key('K', &eat); /* posts InterimWrite; no Flush yet */
     ASSERT_TRUE(eat);
     ASSERT_FALSE(Snap().display.empty()) << "a word is in flight before focus leaves";
+    const HunminTsfSnapshot before = Snap();
     const std::wstring docBefore = ctrl_.doc();
     const size_t writesBefore = ctrl_.writeCount();
 
     ASSERT_EQ(tm->SetFocus(nullptr), S_OK); /* no svc->OnSetFocus callback */
     Flush();
-    EXPECT_EQ(ctrl_.doc(), docBefore) << "focus-guarded dispatch wrote nothing into the old control";
-    EXPECT_EQ(ctrl_.writeCount(), writesBefore) << "cancelled pending write never ran";
-    EXPECT_TRUE(Snap().display.empty()) << "OnDeliveryFocusLost ran the shell cleanup";
-    EXPECT_FALSE(Snap().suggestActive);
+    EXPECT_EQ(ctrl_.doc(), docBefore) << "focus-guarded dispatch wrote nothing while unfocused";
+    EXPECT_EQ(ctrl_.writeCount(), writesBefore) << "parked pending write never ran while unfocused";
+    EXPECT_EQ(Snap().display, before.display) << "the preserved word survives the focus guard";
 
-    ctrl_.Reset(); /* model a new document's control */
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
     Flush();
-    EXPECT_TRUE(ctrl_.doc().empty()) << "focus-guarded dispatch wrote nothing into the new control";
-    EXPECT_EQ(ctrl_.writeCount(), 0u);
+    EXPECT_EQ(ctrl_.writeCount(), writesBefore + 1) << "pending write completes after focus returns";
     Teardown();
 }
 
-/* Issue #512 follow-up: same direct Dispatch focus guard for a queued interim
- * boundary drain (kPendingDrain). */
-TEST_F(SuggestionTest, DispatchFocusGuardCleansPendingInterimDrain) {
+/* FE23 2026-12-29 amendment (#518): same direct Dispatch focus guard for a
+ * queued interim boundary drain (kPendingDrain). */
+TEST_F(SuggestionTest, DispatchFocusGuardDefersPendingInterimDrainUntilReturn) {
     BeginSug("sin3-p2-basic", true);
     ctrl_.Reset();
     TypeSug("k");
     BOOL testEat = TRUE;
     TestKey(VK_SPACE, &testEat); /* test-phase boundary posts the drain */
     ASSERT_FALSE(testEat);
+    const HunminTsfSnapshot before = Snap();
     const std::wstring docBefore = ctrl_.doc();
     const size_t writesBefore = ctrl_.writeCount();
 
     ASSERT_EQ(tm->SetFocus(nullptr), S_OK); /* no svc->OnSetFocus callback */
     Flush();
-    EXPECT_EQ(ctrl_.doc(), docBefore) << "focus-guarded dispatch wrote nothing into the old control";
-    EXPECT_EQ(ctrl_.writeCount(), writesBefore) << "cancelled boundary drain never ran";
-    EXPECT_TRUE(Snap().display.empty()) << "OnDeliveryFocusLost ran the shell cleanup";
+    EXPECT_EQ(ctrl_.doc(), docBefore) << "focus-guarded dispatch wrote nothing while unfocused";
+    EXPECT_EQ(ctrl_.writeCount(), writesBefore) << "parked boundary drain never ran while unfocused";
+    EXPECT_EQ(Snap().display, before.display) << "the preserved word survives the focus guard";
 
-    ctrl_.Reset();
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
     Flush();
-    EXPECT_TRUE(ctrl_.doc().empty());
-    EXPECT_EQ(ctrl_.writeCount(), 0u);
+    EXPECT_TRUE(Snap().display.empty()) << "pending drain completes after focus returns";
+    EXPECT_EQ(ctrl_.writeCount(), writesBefore);
     Teardown();
 }
 
-/* Issue #512 follow-up: the Dispatch focus guard also cancels a queued
- * candidate drain, refuses it exactly once (UNKNOWN preserving sd) and cannot
- * touch the old control or a freshly reset/new control. */
-TEST_F(SuggestionTest, DispatchFocusGuardCancelsPendingCandidateDrain) {
-    /* Old control: document and write log stay untouched; FE25 settles once. */
+/* FE23 2026-12-29 amendment (#518): the Dispatch focus guard defers a queued
+ * candidate drain across temporary focus loss; on return it completes the
+ * selected delivery (kept) and never refuses it. */
+TEST_F(SuggestionTest, DispatchFocusGuardDefersPendingCandidateDrainUntilReturn) {
     BeginSug("sin3-p2-basic", true);
     ctrl_.Reset();
     TypeSug("k");
     ASSERT_TRUE(Snap().suggestActive);
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0)); /* queued selected-uncommitted */
-    const std::string before = utf8(ctrl_.doc());
+    const HunminTsfSnapshot before = Snap();
+    const std::string beforeDoc = utf8(ctrl_.doc());
     const size_t writesBefore = ctrl_.writeCount();
     const uint64_t refusedBefore = Snap().suggestRefusedDeliveries;
 
     ASSERT_EQ(tm->SetFocus(nullptr), S_OK); /* no svc->OnSetFocus callback */
     Flush();
-    EXPECT_EQ(utf8(ctrl_.doc()), before) << "focus-guarded dispatch wrote nothing into the old control";
-    EXPECT_EQ(ctrl_.writeCount(), writesBefore) << "cancelled candidate drain never ran";
-    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore + 1)
-        << "candidate drain refusal reported exactly once through the focus guard";
-    EXPECT_TRUE(Snap().display.empty());
-    EXPECT_FALSE(Snap().suggestActive);
+    EXPECT_EQ(utf8(ctrl_.doc()), beforeDoc) << "focus-guarded dispatch wrote nothing while unfocused";
+    EXPECT_EQ(ctrl_.writeCount(), writesBefore) << "parked candidate drain never ran while unfocused";
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore)
+        << "temporary focus guard must not refuse the preserved drain";
+    EXPECT_EQ(Snap().display, before.display);
+
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    Flush();
+    EXPECT_EQ(ctrl_.writeCount(), writesBefore + 1) << "candidate drain completes after focus returns";
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore);
 #ifdef HUNMIN_SUGGESTION_RECORD
     {
         RingView r = ReadRing();
         ASSERT_TRUE(r.ok);
         const hunmin_suggestion_record *rec = LatestRank(r, 0);
         ASSERT_NE(rec, nullptr);
-        EXPECT_STREQ("unknown", rec->oc);
+        EXPECT_STREQ("kept", rec->oc);
         EXPECT_TRUE(rec->has_sd);
     }
 #endif
     Teardown();
-
-    /* Freshly reset control: a cancelled candidate drain must not touch it. */
-    BeginSug("sin3-p2-basic", true);
-    ctrl_.Reset();
-    TypeSug("k");
-    ASSERT_TRUE(Snap().suggestActive);
-    ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0));
-    const uint64_t refusedBefore2 = Snap().suggestRefusedDeliveries;
-    ASSERT_EQ(tm->SetFocus(nullptr), S_OK);
-    ctrl_.Reset(); /* new document's empty control before any flush */
-    Flush();
-    EXPECT_TRUE(ctrl_.doc().empty()) << "cancelled candidate drain left the new control untouched";
-    EXPECT_EQ(ctrl_.writeCount(), 0u);
-    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore2 + 1);
-    Teardown();
 }
 
-/* Issue #512 follow-up / FE23: a non-null document/context switch cancels
- * pending regular interim writes/drains before lastCtx_ updates, so neither
- * the old control nor a new document's control receives stale span text. */
-TEST_F(SuggestionTest, DifferentDocumentSwitchCancelsPendingInterimWrites) {
+/* FE23 2026-12-29 amendment (#518): a non-null different-document switch parks
+ * the old document's pending regular interim writes/drains instead of letting
+ * them write the old or the new document; returning to the old document resumes
+ * the pending operation on its own control. */
+TEST_F(SuggestionTest, DifferentDocumentSwitchParksPendingInterimWrites) {
     for (int drain = 0; drain < 2; ++drain) {
         SCOPED_TRACE(drain ? "pending boundary drain" : "pending consumed-key write");
         BeginSug("sin3-p2-basic", true);
@@ -2632,6 +2665,7 @@ TEST_F(SuggestionTest, DifferentDocumentSwitchCancelsPendingInterimWrites) {
             Key('K', &eat);
             ASSERT_TRUE(eat);
         }
+        const HunminTsfSnapshot aBefore = Snap();
         const std::wstring oldDoc = ctrl_.doc();
         const size_t oldWrites = ctrl_.writeCount();
         tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
@@ -2639,14 +2673,22 @@ TEST_F(SuggestionTest, DifferentDocumentSwitchCancelsPendingInterimWrites) {
         svc->OnSetFocus(dm2, nullptr); /* non-null different-document switch */
         EXPECT_EQ(ctrl_.doc(), oldDoc) << "switch itself wrote nothing into the old control";
         EXPECT_EQ(ctrl_.writeCount(), oldWrites);
-        EXPECT_TRUE(Snap().display.empty()) << "different-document FE23 branch cleared the layer";
+        EXPECT_TRUE(Snap().display.empty()) << "new document starts with fresh isolated state";
         Flush();
-        EXPECT_EQ(ctrl_.doc(), oldDoc) << "later flush wrote nothing into the old control";
+        EXPECT_EQ(ctrl_.doc(), oldDoc) << "flush while the new document is active wrote nothing to the old control";
         EXPECT_EQ(ctrl_.writeCount(), oldWrites);
-        ctrl_.Reset(); /* model the new document's control */
+
+        // Returning to the old document restores its layer and parked pending
+        // operation; the pending write then runs on the old document's control.
+        svc->OnSetFocus(dm, nullptr);
+        EXPECT_EQ(Snap().display, aBefore.display) << "old document's layer/word restored";
         Flush();
-        EXPECT_TRUE(ctrl_.doc().empty()) << "later flush wrote nothing into the new control";
-        EXPECT_EQ(ctrl_.writeCount(), 0u);
+        if (drain) {
+            EXPECT_TRUE(Snap().display.empty()) << "parked boundary drain completed on return";
+            EXPECT_EQ(ctrl_.writeCount(), oldWrites);
+        } else {
+            EXPECT_EQ(ctrl_.writeCount(), oldWrites + 1) << "parked pending write ran on return";
+        }
         Teardown();
         ctx2->Release();
         dm2->Release();
@@ -2724,7 +2766,7 @@ TEST_F(SuggestionTest, StaleSelectQueuedDrainFocusCleanupSettlesOriginalPendingR
     ASSERT_FALSE(ec2) << "could not restore key file: " << ec2.message();
 
     const uint64_t refusedBefore = Snap().suggestRefusedDeliveries;
-    svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), dm);
+    svc->Deactivate(); /* explicit teardown cancels the queued drain */
     Flush();
     EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore + 1);
     RingView after = ReadRing();

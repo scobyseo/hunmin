@@ -82,7 +82,51 @@ bool CTextService::HasEditContextFocus(ITfContext *pic) {
  * context still has keyboard focus before a timer/FlushPending writes. */
 bool CTextService::DeliveryHasFocus() { return HasEditContextFocus(lastCtx_); }
 
-void CTextService::OnDeliveryFocusLost() { DiscardInFlightWord(); }
+/* FE23 2026-12-29 amendment (#518): a null focused document (window switch)
+ * or a keystroke-focus loss on the same context is temporary and preserves the
+ * editor's work; a non-null focus on another context/document is not. */
+bool CTextService::DeliveryFocusIsTemporaryLoss() {
+    if (!threadMgr_)
+        return !keyFocus_;
+    ITfDocumentMgr *focus = nullptr;
+    const HRESULT hr = threadMgr_->GetFocus(&focus);
+    if (FAILED(hr))
+        return !keyFocus_;
+    if (!focus)
+        return true;
+    ITfContext *top = nullptr;
+    bool sameCtx = false;
+    if (SUCCEEDED(focus->GetTop(&top)) && top && lastCtx_)
+        sameCtx = (top == lastCtx_);
+    if (top)
+        top->Release();
+    focus->Release();
+    if (!sameCtx)
+        return false;
+    return !keyFocus_;
+}
+
+void CTextService::OnDeliveryFocusLost() {
+    /* A non-null focus on another context/document was observed without an
+     * OnSetFocus callback: switch to that document's state (parking the old
+     * document) so no pending write reaches the new one. If there is no
+     * focused context, fall back to the explicit discard cleanup. */
+    if (threadMgr_) {
+        ITfDocumentMgr *focus = nullptr;
+        if (SUCCEEDED(threadMgr_->GetFocus(&focus)) && focus) {
+            ITfContext *pic = nullptr;
+            if (SUCCEEDED(focus->GetTop(&pic)) && pic) {
+                ApplyContextChange(pic);
+                pic->Release();
+            }
+            focus->Release();
+            return;
+        }
+        if (focus)
+            focus->Release();
+    }
+    DiscardInFlightWord();
+}
 
 void CTextService::DiscardInFlightWord() {
 #ifdef HUNMIN_SUGGESTION_RECORD
@@ -598,8 +642,13 @@ bool CTextService::CaptureTypedWordPrecomposed(std::string *out) {
  * keeps the context ring and the fused-copy note and closes only the
  * suggestion. */
 void CTextService::ApplyContextChange(ITfContext *pic) {
-    if (lastCtx_ == pic)
+    if (lastCtx_ == pic) {
+        /* Focus returned to the same context/document: re-arm any interim
+         * operation parked during the temporary focus loss. */
+        if (delivery_)
+            delivery_->ResumePending();
         return;
+    }
     if (!lastCtx_) {
         lastCtx_ = pic;
         if (lastCtx_)
@@ -612,6 +661,19 @@ void CTextService::ApplyContextChange(ITfContext *pic) {
     if (pic)
         pic->GetDocumentMgr(&newDoc);
     const bool sameDocument = oldDoc && newDoc && oldDoc == newDoc;
+    if (!sameDocument) {
+        /* FE23 2026-12-29 amendment (#518): a genuine document switch parks
+         * the active document's layer, BackSpace snapshot history, candidate
+         * flow, composition and notes under its document manager and gives the
+         * new document fresh/restored state. Input in the new document never
+         * sees the old document's state; returning restores it. */
+        if (oldDoc)
+            oldDoc->Release();
+        if (newDoc)
+            newDoc->Release();
+        SwitchDocumentContext(pic);
+        return;
+    }
     if (oldDoc)
         oldDoc->Release();
     if (newDoc)
@@ -620,15 +682,10 @@ void CTextService::ApplyContextChange(ITfContext *pic) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyAbandonPending();
 #endif
-    /* Issue #512 / FE24: a document/context transition invalidates every
-     * pending interim operation (regular posted write/boundary drain,
-     * candidate drain, replacement/dead-copy text, span/control bookkeeping)
-     * BEFORE lastCtx_ updates, using the focus-loss cleanup contract; the
-     * candidate-drain refusal callback settles the selected round UNKNOWN
-     * before the context settlement below. This prevents a stale old-span
-     * write into the old control or the new document's control; the ring and
-     * fused-copy note are still governed by the FE23 same/different-document
-     * branches below. */
+    /* Issue #512 / FE24: a same-document context/view transition invalidates
+     * every pending interim operation for the old control so it cannot write
+     * stale span text into a different view; the layer, context ring and
+     * fused-copy note stay with the document (same-document branch below). */
     if (delivery_)
         delivery_->DiscardPendingState();
     std::string finalWord;
@@ -636,22 +693,11 @@ void CTextService::ApplyContextChange(ITfContext *pic) {
     if (cand_)
         cand_->OnContextChange(finalWord, have && !finalWord.empty());
     hostInsertPending_ = false;
-    if (!sameDocument) {
-        if (!hostFusedCopy_.empty())
-            hunmin_logger.log(" context switch: dropping the fused copy note (%zu chars)\n", hostFusedCopy_.size());
-        hostFusedCopy_.clear();
-        DetachCompositionForDocumentChange();
-        if (preedit_) {
-            hunmin_buffered_preedit_candidate_context_clear(preedit_);
-            hunmin_buffered_preedit_reset(preedit_);
-        }
-    } else {
-        /* another context of the same document: keep the ring and the
-         * fused-copy note; detach the old composition if it belongs to the old
-         * context without ComposeReset wiping the ring (FE23). */
-        if (composition_ && compCtx_ && compCtx_ != pic)
-            DetachCompositionPreservingContext();
-    }
+    /* another context of the same document: keep the ring and the
+     * fused-copy note; detach the old composition if it belongs to the old
+     * context without ComposeReset wiping the ring (FE23). */
+    if (composition_ && compCtx_ && compCtx_ != pic)
+        DetachCompositionPreservingContext();
     lastCtx_->Release();
     lastCtx_ = pic;
     if (lastCtx_)
