@@ -418,6 +418,34 @@ TEST_F(PassthroughBoundaryTest, ParkedCompositionTerminationIsIsolatedAndRecover
     Teardown();
 }
 
+/* FE23: an explicit configuration reset on the active document ends its live
+ * composition instead of leaving the old composition range alive while the
+ * layer is rebuilt. */
+TEST_F(PassthroughBoundaryTest, ActiveConfigApplyEndsLiveComposition) {
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin("dubeolsik");
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    Type("rk");
+    ASSERT_NE(Snap().composition, nullptr);
+    ASSERT_TRUE(ctx->compositionActive);
+    const int endsBefore = ctx->compositionEnds;
+
+    svc->ApplyConfigStore();
+    EXPECT_EQ(ctx->compositionEnds, endsBefore + 1)
+        << "ApplyConfigStore ended the active host composition";
+    EXPECT_FALSE(ctx->compositionActive);
+    EXPECT_EQ(Snap().composition, nullptr);
+    EXPECT_TRUE(Snap().display.empty()) << "the rebuilt layer starts clean";
+
+    BOOL t = FALSE, d = FALSE;
+    svc->OnTestKeyDown(ctx, 'R', 0, &t);
+    svc->OnKeyDown(ctx, 'R', 0, &d);
+    EXPECT_TRUE(t);
+    EXPECT_TRUE(d);
+    EXPECT_EQ(Snap().display, utf8Of("ㄱ")) << "typing continues on the rebuilt layer";
+    Teardown();
+}
+
 /* FE23: Hanja candidate state is per-document; B's Hanja activity cannot
  * overwrite A's preserved candidate list/session. */
 TEST_F(PassthroughBoundaryTest, HanjaCandidateListIsIsolatedAcrossDocuments) {
@@ -461,6 +489,55 @@ TEST_F(PassthroughBoundaryTest, HanjaCandidateListIsIsolatedAcrossDocuments) {
     Key((WPARAM)'2');
     EXPECT_EQ(ctx->doc, utf8Of(aCandidate1.c_str()))
         << "A committed its own preserved Hanja candidate, not B's";
+    tm->SetFocus(nullptr);
+    dmB->Release();
+    ctxB->Release();
+    Teardown();
+}
+
+/* FE23: disposing a parked document must not clear the active document's
+ * process-global legacy Hanja list/session. A selected Hanja candidate leaves
+ * A's conversion object allocated; disposing A while B has a live list used
+ * to cancel that conversion and wipe B's list. */
+TEST_F(PassthroughBoundaryTest, ParkedTeardownKeepsActiveLegacyHanjaList) {
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin("dubeolsik");
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    Type("rk"); /* 가 */
+    Key(VK_HANJA);
+    ASSERT_TRUE(Snap().candActive);
+    ASSERT_GT(Snap().candCount, 1);
+    Key((WPARAM)'1'); /* A runs a Hanja conversion; conv_ stays allocated */
+
+    tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+    BOOL t = FALSE, d = FALSE;
+    svc->OnTestKeyDown(ctxB, 'T', 0, &t);
+    svc->OnKeyDown(ctxB, 'T', 0, &d);
+    svc->OnTestKeyDown(ctxB, 'K', 0, &t);
+    svc->OnKeyDown(ctxB, 'K', 0, &d);
+    ASSERT_EQ(Snap().display, utf8Of("사"));
+    svc->OnTestKeyDown(ctxB, VK_HANJA, 0, &t);
+    svc->OnKeyDown(ctxB, VK_HANJA, 0, &d);
+    ASSERT_TRUE(Snap().candActive);
+    const int bCount = Snap().candCount;
+    const std::string bCandidate1(hunmin_suggest_text(Snap().ctx, 1));
+    ASSERT_FALSE(bCandidate1.empty());
+
+    /* Parked A is disposed while B is active with its own list. */
+    svc->OnUninitDocumentMgr(dm);
+    EXPECT_TRUE(Snap().candActive) << "B's candidate window stays open";
+    EXPECT_EQ(Snap().candCount, bCount);
+    EXPECT_EQ(std::string(hunmin_suggest_text(Snap().ctx, 1)), bCandidate1)
+        << "A's teardown must not clear B's active legacy list";
+
+    /* B still steps/selects its own candidate after A's teardown. */
+    svc->OnTestKeyDown(ctxB, (WPARAM)'2', 0, &t);
+    svc->OnKeyDown(ctxB, (WPARAM)'2', 0, &d);
+    EXPECT_EQ(ctxB->doc, utf8Of(bCandidate1.c_str()))
+        << "B committed its own candidate after parked A was disposed";
     tm->SetFocus(nullptr);
     dmB->Release();
     ctxB->Release();

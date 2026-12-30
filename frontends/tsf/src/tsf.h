@@ -370,6 +370,10 @@ struct Candidates {
      * the preserved state and window presentation back on return. */
     virtual void ParkForInactive() {}
     virtual void ResumeFromInactive() {}
+    /* Swap the process-global legacy Hanja list/session with a document's
+     * candidate flow when the active document changes or is disposed. */
+    virtual void SaveLegacyState() {}
+    virtual void RestoreLegacyState() {}
     virtual void Open(ITfContext *pic) = 0;
     virtual void Close() = 0;
     /* A boundary arrived while a FE21 conversion is live: end it keeping what
@@ -639,6 +643,10 @@ private:
     void LoadHanjaKey(const HunminTsfConfig &cfg);
     void RebuildLayer();
     void BuildLayer();
+    void RefreshHostClass();
+    void SelectDeliveryForLegacyMode();
+    void SetActiveLegacyMode(bool legacy);
+    void ResetActiveForRebuild(bool configApply);
     void PublishHostState();
 
     /* FE23 (#518): per-document composing state keyed by
@@ -656,6 +664,8 @@ private:
         std::wstring hostFusedCopy;
         bool hostInsertPending = false;
         bool hangulMode = true;
+        bool legacyMode = false;
+        bool hostClassicEdit = false;
         DeliveryState delivery;
         ~DocState();
     };
@@ -666,7 +676,7 @@ private:
     void CreateFreshDocState(ITfContext *pic, ITfDocumentMgr *docMgr, bool mode);
     std::unique_ptr<DocState> TakeRetainedDoc(ITfDocumentMgr *docMgr);
     void ExchangeActiveDoc(DocState &state);
-    void DisposeActiveDocument(bool configApply);
+    void DisposeActiveDocument(bool configApply, bool keepCandidates = false);
     void DisposeDocState(std::unique_ptr<DocState> state, bool configApply);
     void DisposeRetainedDocs(bool configApply = false);
     void ReconcileRestoredContext(ITfContext *pic);
@@ -837,6 +847,10 @@ private:
 
     bool interimForce_ = false;
     bool legacyMode_ = false; /* the mode flag; delivery_ carries the behaviour */
+    /* FE23: per-document host class used when a parked composition is
+     * terminated; GetFocus() at that later callback belongs to the active
+     * document, not the parked one. */
+    bool hostClassicEdit_ = false;
     bool endingSelf_ = false; /* between EndComposition entry and return */
     /* FE24: our own composition end for a chosen candidate must not call
      * ComposeReset (which would wipe the context ring candidate_choose filled). */

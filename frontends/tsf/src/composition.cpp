@@ -19,20 +19,20 @@
 
 #include <string>
 
-namespace {
-/* The interim path writes the document through EDIT-family window messages
- * (EM_REPLACESEL), so the host test that matters is the CONTROL CLASS, not a
- * guess about the host's TSF support: EDIT, RichEdit20W, RICHEDIT50W. */
-bool IsClassicEditHost() {
+void CTextService::RefreshHostClass() {
+    /* The interim path writes the document through EDIT-family window messages
+     * (EM_REPLACESEL), so the host test that matters is the CONTROL CLASS, not
+     * a guess about the host's TSF support: EDIT, RichEdit20W, RICHEDIT50W.
+     * Record it on the active document while its own window has focus; a
+     * parked document's termination callback later cannot rely on GetFocus(). */
     HWND focus = GetFocus();
     if (!focus)
-        return false;
+        return;
     wchar_t cls[64] = {0};
     if (!GetClassNameW(focus, cls, 64))
-        return false;
-    return _wcsnicmp(cls, L"EDIT", 4) == 0 || _wcsnicmp(cls, L"RICHEDIT", 8) == 0;
+        return;
+    hostClassicEdit_ = _wcsnicmp(cls, L"EDIT", 4) == 0 || _wcsnicmp(cls, L"RICHEDIT", 8) == 0;
 }
-} /* namespace */
 
 STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition *pComposition) {
     /* Route by the terminated composition/context: a parked document's live
@@ -143,14 +143,12 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
      *     verdict about its control: stay native and hand the fused copy to
      *     the next composition, which REPLACES it instead of appending
      *     after it. */
-    if (IsClassicEditHost()) {
+    if (hostClassicEdit_) {
         hunmin_logger.log("legacy detection: mid-word host termination (compText=%zu display=%zu) -> interim path\n", compText_.size(),
                           ComposeDisplay().size());
-        legacyMode_ = true;
-        UseDelivery(HUNMIN_TSF_DELIVERY_INTERIM);
-        /* This host can no longer carry the automatic switch (ruled 2026-11-02):
-         * the layer is told, so the option and the key path agree. */
-        ApplyAutoswitch();
+        /* A parked document's recovery must flip only that document's legacy
+         * mode/delivery; the active document stays as it was. */
+        SetActiveLegacyMode(true);
         /* What is dead in the doc = the WHOLE composition text (compText_:
          * nothing under this composition was ours to keep there - the
          * interim path rebuilds the word from the LIVE buffers and live

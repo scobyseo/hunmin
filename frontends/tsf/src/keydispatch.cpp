@@ -235,6 +235,7 @@ STDMETHODIMP CTextService::OnTestKeyDownImpl(ITfContext *pic, WPARAM wParam, LPA
      * previous one - the down phase repeats this in TrackKeyContext, and the
      * test phase reaches the boundary path (space, Enter) first. */
     SettleOldDocumentNotes(pic);
+    RefreshHostClass();
     if (cand_)
         cand_->ResumeFromInactive();
     /* Backspace before a queued selected candidate settles: the selection is
@@ -420,6 +421,7 @@ STDMETHODIMP CTextService::OnKeyDownImpl(ITfContext *pic, WPARAM wParam, LPARAM 
         return S_OK;
     }
     TrackKeyContext(pic);
+    RefreshHostClass();
     if (cand_)
         cand_->ResumeFromInactive();
     if (wParam == VK_BACK && cand_ && cand_->HasQueuedSelectedCandidate()) {
