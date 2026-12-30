@@ -23,8 +23,8 @@ algorithm, or English completion. FE2 (one key rule in the engine), FE3 (no fron
 word buffer), FE4 (one delivery per word at a boundary), FE5 (commit unit), FE8
 (external text is not composed), FE14 (data terms travel with the data), FE15
 (append-only ABI), FE18 (Backspace edits the composing word), FE21 (Hanja selection
-converts its span) and FE23 (focus settles the word; no note crosses documents)
-constrain it.
+converts its span) and FE23 (focus changes preserve each editor's work; no note
+crosses documents) constrain it.
 
 ## 1. Decisions at a glance
 
@@ -56,8 +56,9 @@ committed at a boundary by this layer, used only for M1 ranking (never persisted
 never written to FE25, never read from client text). It is updated on a same-document
 boundary commit, and a chosen candidate that ends the word updates it with the chosen
 word (so the next word sees it); it is cleared by `hunmin_buffered_preedit_reset`,
-`hunmin_buffered_preedit_candidate_context_clear(l)` (frontends call it on a
-focus/document change per FE23 while a same-document context may keep it), layout or
+`hunmin_buffered_preedit_candidate_context_clear(l)` (frontends call it on an
+explicit reset or a fresh/different document/editor per FE23, while temporary
+focus loss preserves the ring and a same-document context may keep it), layout or
 language/mode change, `hunmin_buffered_preedit_external_text` (FE8), and word-cap
 flush/reset. Word text in the ring is bounded by `word_cap`/a fixed byte cap; no
 candidate is suggested at an empty prefix (§2.2).
@@ -85,7 +86,7 @@ proposals for the implementation task.
 | `double hunmin_buffered_preedit_candidate_margin(const hunmin_buffered_preedit *l)` | Score difference top-1 minus runner-up over the full non-empty post-guard, pre-truncation live list: `+INFINITY` only when exactly one live candidate exists before `candidate_max` truncation, finite when two or more exist even if `candidate_max=1` returns one entry, `NAN` when empty/suppressed (corrected in §11.2). |
 | `const char *hunmin_buffered_preedit_candidate_model_version(const hunmin_buffered_preedit *l)` | Public model/rule version from `meta.json`, plus `/<personal schema version>` or `/none`; `""` when no data is loaded, never NULL. |
 | `int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out)` | Replace the eligible layer-held span with candidate `i`, clear composing/engine/pending-restore state and the candidate list, fill `out` (`consumed=1`, `commit` = replacement text followed by exactly one ASCII space, `preedit=""`) and set the layer's `delivered` string to `out.commit` (so JNI can read `hunmin_buffered_preedit_delivered` without a struct return). The trailing space is delivered text only (FE24 2026-12-27 amendment, #514): candidate identity/rank/FE25 full-word text stay unsuffixed; empty remainder commits one space. Returns 1; 0 for stale/out-of-range index or ineligible candidate, changing nothing (including no space) and clearing the delivered string so an earlier commit cannot be replayed (#515). |
-| `void hunmin_buffered_preedit_candidate_context_clear(hunmin_buffered_preedit *l)` | Clear the in-memory previous-word ring (document/focus change, FE23). Also cleared by `reset`, layout/mode/language change, and `external_text`. |
+| `void hunmin_buffered_preedit_candidate_context_clear(hunmin_buffered_preedit *l)` | Clear the in-memory previous-word ring (explicit reset or fresh/different document/editor, FE23; temporary focus loss preserves it). Also cleared by `reset`, layout/mode/language change, and `external_text`. |
 | `void hunmin_buffered_preedit_candidate_suspend(hunmin_buffered_preedit *l, int suspended)` | Engine-visible FE21 Hanja-session flag: `suspended != 0` immediately invalidates the cached FE24 list (count 0, generation advances), makes `refresh` return 0, and makes the classifier ignore the FE24 selection key; `0` re-enables FE24 refresh on the next call. Frontends call it when a Hanja suggestion/conversion session opens and closes. |
 | `void hunmin_buffered_preedit_candidate_set_personal_state(hunmin_buffered_preedit *l, const hunmin_candidate_personal_state *state)` | Optional #428 provider handle (§5); NULL detaches. State may be changed between refreshes; a failing/mismatched provider falls back to public-only for that refresh. |
 
@@ -1238,8 +1239,9 @@ records the shipped artifact's measured sizes.
   to `HUNMIN_KEY_CANDIDATE` (no FE24 select capture); `suspend(l,0)` resumes refresh;
   no two lists open.
 - **Context/FE23 tests:** context ring updates on same-document boundary commits only;
-  cleared on `context_clear`, `reset`, document/focus change, layout/mode/language
-  change and external text; never crosses documents; empty-prefix refresh returns 0;
+  cleared on `context_clear`, `reset`, fresh/different document/editor, layout/mode/language
+  change and external text, while temporary focus loss preserves the same editor's ring;
+  never crosses documents; empty-prefix refresh returns 0;
   provider absence/failure/corruption/rollback falls back to public base.
 - **Public held-out reproduction:** the tool exposes the measured comparison set
   (`--ranker {lexfreq, charlm, hybrid, m1, m2, m3, d_combined}` and
@@ -1275,7 +1277,7 @@ records the shipped artifact's measured sizes.
 | task | dependency on this design / this design on it |
 |---|---|
 | #428 / FE25 | optional personal-state provider (recent/personal frequency/recent word ids/key recency/calibration, bounded state, reset/rollback) and suggestion record writer/reader; engine provider handle/params/features are the two-way seam; FE24 works without it, public-only |
-| #461 (TSF physical), #462 (fcitx5/IBus) | set `candidate_surface=physical`, present the list on their existing surfaces, call `candidate_choose`, write FE25 with the C writer, handle TSF interim `take_word`/FE23 context clear, and call `candidate_suspend(1/0)` around the Hanja session; no ranking in adapters; Hanja `hunmin_suggest_*` unchanged |
+| #461 (TSF physical), #462 (fcitx5/IBus) | set `candidate_surface=physical`, present the list on their existing surfaces, call `candidate_choose`, write FE25 with the C writer, handle TSF interim `take_word`/fresh-document FE23 context clear, and call `candidate_suspend(1/0)` around the Hanja session; no ranking in adapters; Hanja `hunmin_suggest_*` unchanged |
 | #463 (Android on-screen) | sets on-screen surface, uses the KP13 keycap-grid error-model data, presents the keypad candidate surface, writes FE25 with Kotlin writer, measures device latency/memory |
 | #464 (live evaluation/tuning) | reads FE25 records, re-runs the public held-out reproduction, calibrates `ranking.json` weights (training split only) and error-file costs on both layouts, reports live profile results and validates before/after |
 
@@ -1352,7 +1354,7 @@ remains.
 | B1 syllable-boundary filter | §2.4 defines `client_prefix` + `held_from_key`, complete-syllable eligibility (candidate begins with exact delivered syllable sequence; `가`/`각` rejected, `가`/`가나` remainder replaces held span, empty remainder delivers one ASCII space and clears preedit), mid-syllable prefix rejected, and explicit tests. |
 | B2 TSF interim | §2.4 tracks client-delivered text from `take_word()`, `word_cap` flush and syllable commits; search uses the whole-word `word_keys` sequence while `client_prefix` filters eligibility and `held_from_key` bounds the replacement span only; `choose` never rewrites document text; no-held-text returns empty list; tests added. |
 | B3 boundary-literal shapes | §3.3, §5 and §2.2 remove `boundary_literal` from live API/cause/tests; the digit/space grid edges stay evaluation-only data marked `live:false`; live recovery requires a maintainer/requirement ruling listed in §8. |
-| B4 M1 context, empty prefix, FE23 | §2.1 defines a bounded in-memory last-two-word ring updated on same-document boundary commits and cleared by reset, `candidate_context_clear`, layout/mode/language change, external text and focus/document change per FE23; §2.2 adds `candidate_context_clear`; §3.3/§7.3 make live empty-prefix suggests return 0 and keep empty-prefix evaluation offline only; context tests added. |
+| B4 M1 context, empty prefix, FE23 | §2.1 defines a bounded in-memory last-two-word ring updated on same-document boundary commits and cleared by reset, `candidate_context_clear`, layout/mode/language change, external text, explicit teardown and a fresh/different document/editor per FE23, while temporary focus loss preserves it; §2.2 adds `candidate_context_clear`; §3.3/§7.3 make live empty-prefix suggests return 0 and keep empty-prefix evaluation offline only; context tests added. |
 | B5 API/record contradictions | §2.2/§6 freeze one feature vocabulary (`frequency`, `recent`, `context`, `edit_cost`, `distance0`), add `candidate_score`/`candidate_margin`, define one disjoint guard-bit set (`DIST0_FIRST_ACTIVE=1`, `DIST0_FIRST_ENTRY=2`, `SUPPRESS_VALID_ACTIVE=4`), define cause enum with `insertion`, define first-error positions, remove `h`, define model_version/out-of-range behaviour and the full invalidation list. |
 | B6 canonical key bytes | §3.1 defines one canonicalizer for base ids, uppercase/already-resolved keys and shifted punctuation, one token byte (base + shift bit) and one JSON spelling (`base.shift`), used by layer log, artifact, error files, goldens and doctor; P2 state keys stay physical; frontend key-shape tests added. |
 | B7 bounded-search drops | §3.3–§3.4 always union exact lookup, M1 context top-k, recent-provider candidates and bounded search before ranking/guards; defaults for M/N/scan cap/context k/correction cap are data; full-range evaluation profile and tests that exact/context/recent are never dropped. |

@@ -148,10 +148,18 @@ void hunmin_state_set_selection(hunmin_state *s, const char *selected, int offse
 int hunmin_state_toggle_candidates(hunmin_state *s);
 
 
-/* Focus change: the composing word is not lost, it is delivered, then the
- * composition is dropped. */
+/* Explicit flush/reset: the composing word is delivered by flush, then reset
+ * silently drops the composition. Focus teardown/reset uses these. */
 void hunmin_state_flush(hunmin_state *s);
 void hunmin_state_reset(hunmin_state *s);
+
+/* FE23 temporary focus/app switch: preserve this engine/context's layer,
+ * BackSpace snapshot history, candidate/selection state and context ring.
+ * focus_out clears only the published preedit/candidate presentation so the
+ * unfocused client shows no stale composition; focus_in republishes the
+ * preserved state on return. */
+void hunmin_state_focus_out(hunmin_state *s);
+void hunmin_state_focus_in(hunmin_state *s);
 
 int hunmin_state_candidates_open(const hunmin_state *s);
 int hunmin_state_candidate_count(const hunmin_state *s);

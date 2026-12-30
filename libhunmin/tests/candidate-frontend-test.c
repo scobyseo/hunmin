@@ -1211,8 +1211,9 @@ int main(void) {
     }
     cleanup_state();
 
-    /* 8c. Two live contexts: focus change settles the first open round before
-     * the second context's new round writes (one pending round per process). */
+    /* 8c. Two live contexts: explicit focus_clear/reset settles the first open
+     * round before the second context's new round writes (one pending round per
+     * process). */
     fresh_state("twocontext");
     SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
     hunmin_suggestion_frontend_set_opt_in(1);

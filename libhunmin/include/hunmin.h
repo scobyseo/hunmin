@@ -291,6 +291,20 @@ HUNMIN_EXPORT const char *hunmin_conversion_round(const hunmin_conversion *conv)
  * input, or a NULL ctx; never NULL. */
 int hunmin_suggest_reverse(hunmin_ctx *ctx, const char *hanja);
 
+/* --- Per-editor snapshot of the shared suggest list/session (FE23) ---
+ *
+ * The suggest/prefix/conversion API uses one process-wide list/session per
+ * process. A frontend that preserves more than one editor/context parks and
+ * restores that state around focus/document switches so another editor's Hanja
+ * activity cannot overwrite the preserved candidate list or prefix session.
+ * Save copies the current list and prefix session; restore replaces them (the
+ * caller's conversion session objects stay per-editor); free releases the
+ * snapshot. */
+typedef struct hunmin_suggest_state hunmin_suggest_state;
+HUNMIN_EXPORT hunmin_suggest_state *hunmin_suggest_state_save(hunmin_ctx *ctx);
+HUNMIN_EXPORT int hunmin_suggest_state_restore(hunmin_ctx *ctx, const hunmin_suggest_state *state);
+HUNMIN_EXPORT void hunmin_suggest_state_free(hunmin_suggest_state *state);
+
 /* --- Shared buffered / syllable preedit object (issue #128)
  *
  * One level above hunmin_ic, not a second engine: it owns the word buffer and

@@ -120,6 +120,8 @@ CTextService::~CTextService() {
     /* Stop the deferred mixed worker/channel while the layer and engine
      * context are still alive; cand_ would otherwise destruct after the
      * raw preedit_/ctx_ members below are freed. */
+    DisposeRetainedDocs(false);
+    DisposeActiveDocument(false);
     cand_.reset();
     if (langbar_) {
         langbar_->OnRemoved();
@@ -356,6 +358,373 @@ void CTextService::TriggerSuggestionIngest() {}
 void CTextService::NoteSuggestionLiveKey(uint32_t, bool, const char *) {}
 #endif
 
+CTextService::DocState::~DocState() {
+    cand.reset();
+    if (composition)
+        composition->Release();
+    if (compCtx)
+        compCtx->Release();
+    if (preedit)
+        hunmin_buffered_preedit_free(preedit);
+    if (lastCtx)
+        lastCtx->Release();
+    if (docMgr)
+        docMgr->Release();
+}
+
+void CTextService::SelectDeliveryForLegacyMode() {
+    UseDelivery(legacyMode_ ? HUNMIN_TSF_DELIVERY_INTERIM : HUNMIN_TSF_DELIVERY_NATIVE);
+}
+
+void CTextService::SetActiveLegacyMode(bool legacy) {
+    legacyMode_ = legacy;
+    SelectDeliveryForLegacyMode();
+    ApplyAutoswitch();
+}
+
+void CTextService::ExchangeActiveDoc(DocState &state) {
+    DeliveryState live;
+    if (delivery_) {
+        delivery_->SaveState(&live);
+        delivery_->ClearState();
+    }
+    if (cand_)
+        cand_->SaveLegacyState();
+    std::swap(state.legacyMode, legacyMode_);
+    std::swap(state.hostClassicEdit, hostClassicEdit_);
+    SelectDeliveryForLegacyMode();
+    if (delivery_)
+        delivery_->RestoreState(state.delivery);
+    state.delivery = live;
+    std::swap(state.lastCtx, lastCtx_);
+    std::swap(state.preedit, preedit_);
+    state.cand.swap(cand_);
+    if (cand_)
+        cand_->RestoreLegacyState();
+    else if (ctx_)
+        hunmin_suggest_cancel(ctx_);
+    std::swap(state.composition, composition_);
+    std::swap(state.compCtx, compCtx_);
+    std::swap(state.compText, compText_);
+    std::swap(state.conversionDisplay, conversionDisplay_);
+    std::swap(state.hostFusedCopy, hostFusedCopy_);
+    std::swap(state.hostInsertPending, hostInsertPending_);
+    std::swap(state.hangulMode, hangulMode_);
+}
+
+void CTextService::DisposeActiveDocument(bool configApply, bool keepCandidates) {
+    if (!lastCtx_ && !preedit_ && !cand_ && !composition_)
+        return;
+#ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyAbandonPending();
+#endif
+    if (delivery_ && !configApply)
+        delivery_->CancelPendingCandidateDrain();
+    if (cand_) {
+        if (configApply)
+            cand_->SettlePendingModeSwitched();
+        else
+            cand_->SettlePendingUnknown();
+        cand_->FinishConversion(lastCtx_);
+    }
+    if (delivery_ && configApply) {
+        /* The manual config-switch round outcome was settled above; cancel
+         * any queued interim candidate drain silently so it cannot later
+         * report a refused delivery or overwrite the rebuilt layer. */
+        delivery_->DropPendingCandidateDrain();
+    }
+    DetachComposition();
+    if (lastCtx_)
+        InsertBufferedWord(lastCtx_); /* commits nothing when the word is empty */
+    if (delivery_) {
+        delivery_->DiscardPendingState();
+        delivery_->ClearState();
+    }
+    if (cand_)
+        cand_->Close();
+    DetachSuggestionLayer();
+    if (composition_ != nullptr) {
+        /* If the host refused an edit session, never restore a dead
+         * composition pointer on a later focus. */
+        composition_->Release();
+        composition_ = nullptr;
+    }
+    if (compCtx_) {
+        compCtx_->Release();
+        compCtx_ = nullptr;
+    }
+    if (preedit_) {
+        hunmin_buffered_preedit_free(preedit_);
+        preedit_ = nullptr;
+    }
+    if (!keepCandidates)
+        cand_.reset();
+    if (lastCtx_) {
+        lastCtx_->Release();
+        lastCtx_ = nullptr;
+    }
+    compText_.clear();
+    conversionDisplay_.clear();
+    hostFusedCopy_.clear();
+    hostInsertPending_ = false;
+}
+
+void CTextService::ResetActiveForRebuild(bool configApply) {
+    if (!lastCtx_ && !preedit_ && !cand_)
+        return;
+#ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyAbandonPending();
+#endif
+    if (delivery_ && !configApply)
+        delivery_->CancelPendingCandidateDrain();
+    if (cand_) {
+        if (configApply)
+            cand_->SettlePendingModeSwitched();
+        else
+            cand_->SettlePendingUnknown();
+        cand_->FinishConversion(lastCtx_);
+    }
+    if (delivery_ && configApply)
+        delivery_->DropPendingCandidateDrain();
+    DetachComposition();
+    if (lastCtx_)
+        InsertBufferedWord(lastCtx_); /* commits nothing when the word is empty */
+    if (delivery_) {
+        delivery_->DiscardPendingState();
+        delivery_->ClearState();
+    }
+    if (cand_)
+        cand_->Close();
+    if (ctx_)
+        hunmin_suggest_cancel(ctx_); /* config reset clears stale legacy state */
+    DetachSuggestionLayer();
+    if (composition_ != nullptr) {
+        composition_->Release();
+        composition_ = nullptr;
+    }
+    if (compCtx_) {
+        compCtx_->Release();
+        compCtx_ = nullptr;
+    }
+    compText_.clear();
+    conversionDisplay_.clear();
+    hostFusedCopy_.clear();
+    hostInsertPending_ = false;
+}
+
+void CTextService::DisposeDocState(std::unique_ptr<DocState> state, bool configApply) {
+    if (!state)
+        return;
+    const bool hasContent = state->lastCtx || state->preedit || state->cand || state->composition;
+    if (!hasContent)
+        return;
+    DetachSuggestionLayer();
+    DocState savedActive;
+    ExchangeActiveDoc(savedActive); // active becomes empty, savedActive holds current active
+    ExchangeActiveDoc(*state);      // active becomes target state, state becomes empty
+    DisposeActiveDocument(configApply);
+    if (delivery_)
+        delivery_->ClearState();
+    ExchangeActiveDoc(savedActive); // restore current active
+    SyncSuggestionEngine();
+    if (lastCtx_ && delivery_)
+        delivery_->ResumePending();
+    if (lastCtx_ && cand_)
+        cand_->ResumeFromInactive();
+}
+
+void CTextService::DisposeRetainedDocs(bool configApply) {
+    while (!retainedDocs_.empty()) {
+        std::unique_ptr<DocState> state = std::move(retainedDocs_.back());
+        retainedDocs_.pop_back();
+        DisposeDocState(std::move(state), configApply);
+    }
+}
+
+std::unique_ptr<CTextService::DocState> CTextService::ParkActiveDoc(ITfDocumentMgr *docMgr) {
+    auto state = std::make_unique<DocState>();
+    if (docMgr) {
+        state->docMgr = docMgr;
+        state->docMgr->AddRef();
+    }
+    state->lastCtx = lastCtx_;
+    lastCtx_ = nullptr;
+    /* Park the candidate flow while its layer is still active: this captures
+     * the legacy suggest snapshot and blocks mixed/UI callbacks without
+     * discarding deferred mixed work. */
+    if (cand_) {
+        cand_->ParkForInactive();
+        state->cand = std::move(cand_);
+    }
+    if (delivery_) {
+        delivery_->SaveState(&state->delivery);
+        delivery_->ClearState();
+    }
+    if (preedit_) {
+        DetachSuggestionLayer();
+        state->preedit = preedit_;
+        preedit_ = nullptr;
+    }
+    state->composition = composition_;
+    composition_ = nullptr;
+    state->compCtx = compCtx_;
+    compCtx_ = nullptr;
+    state->compText = std::move(compText_);
+    compText_.clear();
+    state->conversionDisplay = std::move(conversionDisplay_);
+    conversionDisplay_.clear();
+    state->hostFusedCopy = std::move(hostFusedCopy_);
+    hostFusedCopy_.clear();
+    state->hostInsertPending = hostInsertPending_;
+    hostInsertPending_ = false;
+    state->hangulMode = hangulMode_;
+    state->legacyMode = legacyMode_;
+    state->hostClassicEdit = hostClassicEdit_;
+    return state;
+}
+
+void CTextService::ReconcileRestoredContext(ITfContext *pic) {
+    if (!pic || lastCtx_ == pic)
+        return;
+    /* Returning through a different top context of the same document: use the
+     * same-document view-switch rules (old view's pending work cancelled, old
+     * composition detached preserving context; layer/snapshots/ring remain). */
+#ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyAbandonPending();
+#endif
+    if (delivery_)
+        delivery_->DiscardPendingState();
+    std::string finalWord;
+    const bool have = CaptureTypedWordPrecomposed(&finalWord);
+    if (cand_)
+        cand_->OnContextChange(finalWord, have && !finalWord.empty());
+    hostInsertPending_ = false;
+    if (composition_ && compCtx_ && compCtx_ != pic)
+        DetachCompositionPreservingContext();
+    if (lastCtx_)
+        lastCtx_->Release();
+    lastCtx_ = pic;
+    if (lastCtx_)
+        lastCtx_->AddRef();
+}
+
+void CTextService::LoadDocState(std::unique_ptr<DocState> state, ITfContext *pic) {
+    if (!state)
+        return;
+    preedit_ = state->preedit;
+    state->preedit = nullptr;
+    cand_ = std::move(state->cand);
+    lastCtx_ = state->lastCtx;
+    state->lastCtx = nullptr;
+    composition_ = state->composition;
+    state->composition = nullptr;
+    compCtx_ = state->compCtx;
+    state->compCtx = nullptr;
+    compText_ = std::move(state->compText);
+    conversionDisplay_ = std::move(state->conversionDisplay);
+    hostFusedCopy_ = std::move(state->hostFusedCopy);
+    hostInsertPending_ = state->hostInsertPending;
+    hangulMode_ = state->hangulMode;
+    legacyMode_ = state->legacyMode;
+    hostClassicEdit_ = state->hostClassicEdit;
+    SelectDeliveryForLegacyMode();
+    if (delivery_)
+        delivery_->RestoreState(state->delivery);
+    if (pic)
+        ReconcileRestoredContext(pic);
+    SyncSuggestionEngine();
+    if (cand_)
+        cand_->ResumeFromInactive();
+    if (delivery_)
+        delivery_->ResumePending();
+    UpdateConversionCompartment();
+    UpdateLangBarItem(threadMgr_);
+}
+
+std::unique_ptr<CTextService::DocState> CTextService::TakeRetainedDoc(ITfDocumentMgr *docMgr) {
+    if (!docMgr)
+        return nullptr;
+    for (auto it = retainedDocs_.begin(); it != retainedDocs_.end(); ++it) {
+        if ((*it)->docMgr == docMgr) {
+            std::unique_ptr<DocState> state = std::move(*it);
+            retainedDocs_.erase(it);
+            return state;
+        }
+    }
+    return nullptr;
+}
+
+void CTextService::CreateFreshDocState(ITfContext *pic, ITfDocumentMgr *docMgr, bool mode) {
+    (void)docMgr;
+    cand_.reset(hunmin_tsf_hanja_candidates_new(*this));
+    if (!cand_) {
+        hunmin_logger.log("FATAL: candidate flow not built\n");
+        abort();
+    }
+    /* FE23: legacy/delivery mode belongs to the document. A new document
+     * inherits an already-detected classic host only when its own focused
+     * control is EDIT-family; otherwise it starts on the native path (or the
+     * explicit test force) until its own host termination flips it. */
+    const bool serviceLegacy = legacyMode_;
+    hostClassicEdit_ = false;
+    RefreshHostClass();
+    legacyMode_ = interimForce_ || (serviceLegacy && hostClassicEdit_);
+    SelectDeliveryForLegacyMode();
+    if (delivery_)
+        delivery_->ClearState();
+    if (ctx_)
+        hunmin_suggest_cancel(ctx_); /* isolate the new document's legacy suggest state */
+    composition_ = nullptr;
+    compCtx_ = nullptr;
+    compText_.clear();
+    conversionDisplay_.clear();
+    hostFusedCopy_.clear();
+    hostInsertPending_ = false;
+    BuildLayer();
+    if (preedit_ && ((hunmin_buffered_preedit_language(preedit_) == HUNMIN_LANGUAGE_HANGUL) != mode)) {
+        hunmin_key_result out{};
+        (void)hunmin_buffered_preedit_toggle_language(preedit_, &out);
+    }
+    hangulMode_ = preedit_ ? (hunmin_buffered_preedit_language(preedit_) == HUNMIN_LANGUAGE_HANGUL) : mode;
+    SyncSuggestionEngine();
+    lastCtx_ = pic;
+    if (lastCtx_)
+        lastCtx_->AddRef();
+    UpdateConversionCompartment();
+    UpdateLangBarItem(threadMgr_);
+}
+
+void CTextService::SwitchDocumentContext(ITfContext *pic) {
+    ITfDocumentMgr *oldDoc = nullptr;
+    if (lastCtx_)
+        lastCtx_->GetDocumentMgr(&oldDoc);
+    ITfDocumentMgr *newDoc = nullptr;
+    if (pic)
+        pic->GetDocumentMgr(&newDoc);
+    const bool modeBefore = hangulMode_;
+    if (oldDoc) {
+        retainedDocs_.push_back(ParkActiveDoc(oldDoc));
+        while (retainedDocs_.size() > kMaxRetainedDocs) {
+            std::unique_ptr<DocState> evicted = std::move(retainedDocs_.front());
+            retainedDocs_.erase(retainedDocs_.begin());
+            DisposeDocState(std::move(evicted), false);
+        }
+    } else {
+        /* No document manager on the old context: it cannot be keyed for a
+         * later return, so dispose its active state as explicit teardown. */
+        DisposeActiveDocument(false);
+    }
+    std::unique_ptr<DocState> restored = TakeRetainedDoc(newDoc);
+    if (restored)
+        LoadDocState(std::move(restored), pic);
+    else
+        CreateFreshDocState(pic, newDoc, modeBefore);
+    if (oldDoc)
+        oldDoc->Release();
+    if (newDoc)
+        newDoc->Release();
+}
+
 /* The engine instance for the CURRENT mode: the config boundary and the mode
  * toggle both swap it, so the free+new pair has one home. */
 void CTextService::RebuildLayer() {
@@ -364,6 +733,13 @@ void CTextService::RebuildLayer() {
         hunmin_buffered_preedit_free(preedit_);
         preedit_ = nullptr;
     }
+    BuildLayer();
+    if (preedit_)
+        hangulMode_ = (hunmin_buffered_preedit_language(preedit_) == HUNMIN_LANGUAGE_HANGUL);
+    SyncSuggestionEngine();
+}
+
+void CTextService::BuildLayer() {
     if (ctx_) {
         /* TWO languages, so the language action is the layer's (FE7): the layer
          * holds both ids and switches between them, which is what lets TSF,
@@ -465,8 +841,6 @@ void CTextService::RebuildLayer() {
             host.perform = [](void *user, hunmin_special_function fn) { static_cast<CTextService *>(user)->SpecialPerform(fn); };
             hunmin_buffered_preedit_special_host(preedit_, &host);
         }
-        hangulMode_ = (hunmin_buffered_preedit_language(preedit_) == HUNMIN_LANGUAGE_HANGUL);
-        SyncSuggestionEngine();
     }
 }
 
@@ -527,14 +901,14 @@ void CTextService::ApplyConfigStore() {
     LoadToggleKeys(cfg);
     LoadHanjaKey(cfg);
     /* FE25 manual mode/config switch before a clear boundary outcome settles
-     * pending suggestions explicitly MODE_SWITCHED (preserve sd if selected). */
-    if (cand_)
-        cand_->SettlePendingModeSwitched();
-    /* The candidate window belongs to a composition the ic swap below
-     * drops: finish a live conversion keeping what is shown, then close it
-     * with Apply, like the mode toggle does (issue #67). */
-    cand_->FinishConversion(lastCtx_);
-    cand_->Close();
+     * pending suggestions explicitly MODE_SWITCHED (preserve sd if selected),
+     * ends the active composition and clears any queued delivery operation
+     * before the layer is rebuilt. */
+    ResetActiveForRebuild(true);
+    /* An explicit configuration apply is a global reset boundary: retained
+     * documents from a temporary switch are disposed (settling their pending
+     * candidate rounds as mode-switched) rather than carried across it. */
+    DisposeRetainedDocs(true);
     RebuildLayer();
     PublishHostState();
     hunmin_logger.log("  applied hangul=%s latin=%s layer=%p\n", hangulId_.c_str(), latinId_.c_str(), (void *)preedit_);
@@ -762,12 +1136,10 @@ void CTextService::ReleaseThreadMgr() {
 void CTextService::DetectLegacyMode() {
     char v[8] = {0};
     interimForce_ = GetEnvironmentVariableA("HUNMIN_TSF_INTERIM", v, sizeof v) && (v[0] == '1' || _stricmp(v, "on") == 0 || _stricmp(v, "true") == 0);
-    legacyMode_ = interimForce_;
-    UseDelivery(legacyMode_ ? HUNMIN_TSF_DELIVERY_INTERIM : HUNMIN_TSF_DELIVERY_NATIVE);
     /* The delivery decides whether the automatic switch can be honoured at all
      * (ruled 2026-11-02), so the layer's state is re-derived here as well as at
      * every rebuild. */
-    ApplyAutoswitch();
+    SetActiveLegacyMode(interimForce_);
     hunmin_logger.log("legacy force=%d detected-mode=%d autoswitch=%d\n", interimForce_ ? 1 : 0, legacyMode_ ? 1 : 0, AutoswitchOn() ? 1 : 0);
 }
 
@@ -813,34 +1185,21 @@ STDMETHODIMP CTextService::Deactivate() {
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyAbandonPending();
 #endif
-    /* FE24: cancel a queued interim candidate drain before shutdown so it can
-     * never write into the old control after settlement. */
-    if (delivery_)
-        delivery_->CancelPendingCandidateDrain();
-    /* FE24/FE25: close the suggestion and explicitly settle pending rounds
-     * UNKNOWN (preserving sd) BEFORE the shared session shutdown. */
-    if (cand_)
-        cand_->SettlePendingUnknown();
-#ifdef HUNMIN_SUGGESTION_RECORD
-    DetachSuggestionLayer();
-    hunmin_suggestion_frontend_shutdown();
-#endif
     /* The advice comes off first, so no new event reaches a session that is
      * tearing down. The manager REFERENCE outlives it (ReleaseThreadMgr at
      * the end): the language-bar item is removed through that same manager
      * below, and a manager that is already gone cannot remove it. */
     UnadviseSinks();
-    /* A live composition (issue #98) is finalised in its own context
-     * first: the composed word stays there as committed text and the
-     * buffers drain, so the plain-insert path below only handles what
-     * is left when no composition could ever be started. */
-    if (cand_)
-        cand_->FinishConversion(lastCtx_);
-    DetachComposition();
-    // The layer finalises on commit_word, which InsertBufferedWord calls.
-    if (lastCtx_)
-        InsertBufferedWord(lastCtx_); /* commits nothing when the word is empty */
-    cand_->Close();
+    /* FE24/FE25: dispose the active document first (settling pending rounds
+     * UNKNOWN preserving sd, ending the live composition, delivering the
+     * buffered word, cancelling every pending interim write/drain and clearing
+     * its state) before disposing retained documents and shutting down the
+     * shared suggestion session. */
+    DisposeActiveDocument(false, true);
+    DisposeRetainedDocs(false);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    hunmin_suggestion_frontend_shutdown();
+#endif
     /* Remove the language-bar item while the manager is still alive, through a
      * manager obtained the same way Activate obtained its own (language-bar.md:
      * "either uses the same ITfLangBarItemMgr interface used to add the items
@@ -857,18 +1216,9 @@ STDMETHODIMP CTextService::Deactivate() {
             langbar_->Detach(nullptr);
         }
     }
-    if (preedit_) {
-        DetachSuggestionLayer();
-        hunmin_buffered_preedit_free(preedit_);
-        preedit_ = nullptr;
-    }
     if (ctx_) {
         hunmin_ctx_free(ctx_);
         ctx_ = nullptr;
-    }
-    if (lastCtx_) {
-        lastCtx_->Release();
-        lastCtx_ = nullptr;
     }
     hunmin_tsf_hoststate_clear(HKEY_CURRENT_USER);
     ReleaseThreadMgr();
@@ -896,7 +1246,31 @@ STDMETHODIMP CTextService::OnInitDocumentMgr(ITfDocumentMgr *pdm) {
 }
 
 STDMETHODIMP CTextService::OnUninitDocumentMgr(ITfDocumentMgr *pdm) {
-    (void)pdm;
+    /* A destroyed document's active or retained layer/candidate/composition
+     * state cannot be revisited; dispose it completely (ending the host
+     * composition, settling pending FE25 state and releasing snapshots). */
+    if (!pdm)
+        return S_OK;
+    bool active = false;
+    if (lastCtx_) {
+        ITfDocumentMgr *activeDoc = nullptr;
+        lastCtx_->GetDocumentMgr(&activeDoc);
+        active = (activeDoc == pdm);
+        if (activeDoc)
+            activeDoc->Release();
+    }
+    if (active) {
+        DisposeActiveDocument(false);
+        return S_OK;
+    }
+    for (auto it = retainedDocs_.begin(); it != retainedDocs_.end(); ++it) {
+        if ((*it)->docMgr == pdm) {
+            std::unique_ptr<DocState> state = std::move(*it);
+            retainedDocs_.erase(it);
+            DisposeDocState(std::move(state), false);
+            break;
+        }
+    }
     return S_OK;
 }
 
@@ -904,26 +1278,27 @@ STDMETHODIMP CTextService::OnSetFocus(ITfDocumentMgr *pdmFocus, ITfDocumentMgr *
     hunmin_logger.log("TM-OnSetFocus pdmFocus=%p pdmPrev=%p modePid=%lu\n", (void *)pdmFocus, (void *)pdmPrevFocus,
                       (unsigned long)GetCurrentProcessId());
     if (!pdmFocus) {
-        /* Issue #512 / TSF20: the thread manager reports no focused document
-         * (window switch to another app/thread). Discard the in-flight word
-         * without writing it, end any composition empty, clear the notes and
-         * settle/hide pending candidate/suggestion/mixed state, exactly like
-         * the keystroke sink's focus loss. `lastCtx_` is deliberately kept so
-         * a later different document still runs ApplyContextChange's FE23
-         * settlement/ring clear, while a same-context return sees the already
-         * discarded state and starts a fresh composition. */
-        DiscardInFlightWord();
+        /* FE23: the thread manager reports no focused document (a temporary
+         * window switch to another app/thread). Keep the same editor's layer,
+         * BackSpace snapshot stack, composition, candidate/context state and
+         * parked interim operations for its return; hide the candidate window
+         * and keep mixed publishes quiet while unfocused. Unfocused keys still
+         * pass through untouched. */
+        if (cand_)
+            cand_->ParkForInactive();
         return S_OK;
     }
-    /* FE23: a focused document manager change settles the suggestion from
-     * the captured final word, detaches the old composition with ring
-     * insertion suppressed, then clears the context ring for a document
-     * change (same-document keeps the ring). */
+    /* FE23: a focused document manager change either keeps the same document's
+     * state or parks/restores per-document state through ApplyContextChange. */
     ITfContext *pic = nullptr;
     HRESULT hrTop = pdmFocus->GetTop(&pic);
     hunmin_logger.log("  GetTop hr=0x%lX pic=%p\n", (unsigned long)hrTop, (void *)pic);
     if (pic) {
         ApplyContextChange(pic);
+        if (delivery_)
+            delivery_->ResumePending();
+        if (cand_)
+            cand_->ResumeFromInactive();
         pic->Release();
     }
     (void)pdmPrevFocus;
@@ -943,8 +1318,18 @@ STDMETHODIMP CTextService::OnPopContext(ITfContext *pic) {
 STDMETHODIMP CTextService::OnSetFocus(BOOL fFocus) {
     hunmin_logger.log("KS-OnSetFocus fFocus=%d modePid=%lu\n", (int)fFocus, (unsigned long)GetCurrentProcessId());
     keyFocus_ = fFocus != FALSE;
-    if (!fFocus)
-        DiscardInFlightWord();
+    /* FE23: keystroke focus loss is temporary for the same editor; keep its
+     * work, hide the candidate window and keep mixed publishes quiet while
+     * unfocused; return re-arms parked operations and candidate presentation. */
+    if (!keyFocus_) {
+        if (cand_)
+            cand_->ParkForInactive();
+    } else {
+        if (delivery_)
+            delivery_->ResumePending();
+        if (cand_)
+            cand_->ResumeFromInactive();
+    }
     return S_OK;
 }
 

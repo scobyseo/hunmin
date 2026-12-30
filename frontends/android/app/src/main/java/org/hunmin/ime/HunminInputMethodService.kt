@@ -262,8 +262,29 @@ class HunminInputMethodService : InputMethodService() {
         private const val KEY_AUTOSWITCH = HunminPrefs.AUTOSWITCH
     }
 
-    /** One engine per InputConnection; rebuilt on every onStartInput. */
-    private var engine: HunminAdapter? = null
+    /** Per-editor session retained across a temporary app/window switch
+     *  (FE23, issue #518). The active editor's fields
+     *  are the service's properties below; parked sessions keep their own
+     *  layers, snapshots and candidate state until restored or retired. */
+    private class EditorSession {
+        var engine: HunminAdapter? = null
+        var latinEngine: HunminAdapter? = null
+        var touchEngine: HunminAdapter? = null
+        var candidate: CandidateEditorState = CandidateEditorState()
+        var hint: EditorHint = EditorHint.PLAIN
+        var secure: Boolean = false
+        var hangulMode: Boolean = true
+        var voiceFieldId: Int = 0
+        var closed: Boolean = false
+    }
+
+    private val editorSessions = EditorSessionStore<EditorSession>()
+    private val activeEditor: EditorSession? get() = editorSessions.active
+
+    /** One engine per InputConnection; rebuilt for a fresh editor. */
+    private var engine: HunminAdapter?
+        get() = activeEditor?.engine
+        set(value) { activeEditor?.engine = value }
 
     /** FE25 shared suggestion-record hook (#463 §5.4): when the build flag is
      *  ON the integration is constructed once and kept alive while opt-in is
@@ -845,7 +866,9 @@ class HunminInputMethodService : InputMethodService() {
      * [onKeyDown] and the configured layouts. The two share only the editor
      * and the user's mode indication.
      */
-    private var touchEngine: HunminAdapter? = null
+    private var touchEngine: HunminAdapter?
+        get() = activeEditor?.touchEngine
+        set(value) { activeEditor?.touchEngine = value }
 
     /* FE24 #463 candidate surface state: context-level prepare runs off the
      * key path on one dedicated executor behind a READY gate; refresh is never
@@ -885,7 +908,9 @@ class HunminInputMethodService : InputMethodService() {
      * `fieldId` of the editor a voice attempt started in, so a result arriving
      * after the user switched fields is not committed into the wrong one.
      */
-    private var voiceFieldId: Int = 0
+    private var voiceFieldId: Int
+        get() = activeEditor?.voiceFieldId ?: 0
+        set(value) { activeEditor?.voiceFieldId = value }
 
     /** The engine context; 0 until hunmin_ctx_new succeeds. */
     private var ctx: Long = 0
@@ -903,10 +928,14 @@ class HunminInputMethodService : InputMethodService() {
     private var latinLayoutId: String = DEFAULT_LATIN_LAYOUT
 
     /** Hangul/English mode. True = Hangul, False = English (Latin). */
-    private var isHangulMode: Boolean = true
+    private var isHangulMode: Boolean
+        get() = activeEditor?.hangulMode ?: true
+        set(value) { activeEditor?.hangulMode = value }
 
     /** Latin layout engine for English mode. */
-    private var latinEngine: HunminAdapter? = null
+    private var latinEngine: HunminAdapter?
+        get() = activeEditor?.latinEngine
+        set(value) { activeEditor?.latinEngine = value }
 
     /**
      * True when the current editor is a password field.
@@ -921,14 +950,18 @@ class HunminInputMethodService : InputMethodService() {
      * startup: the same IME session serves a plain editor and a password one
      * in turn, and the mode follows the editor.
      */
-    private var isSecureEditor: Boolean = false
+    private var isSecureEditor: Boolean
+        get() = activeEditor?.secure ?: false
+        set(value) { activeEditor?.secure = value }
 
     /**
      * The current editor's shared hint (#333, HINT-engine-role=A1). Read in onStartInput
      * from EditorInfo.inputType; the keypad draws it, and [isSecureEditor]
      * is the shared policy's raw-delivery answer.
      */
-    private var currentHint: EditorHint = EditorHint.PLAIN
+    private var currentHint: EditorHint
+        get() = activeEditor?.hint ?: EditorHint.PLAIN
+        set(value) { activeEditor?.hint = value }
 
     /**
      * Where the Hangul/English mode choice is remembered across process
@@ -1145,10 +1178,12 @@ class HunminInputMethodService : InputMethodService() {
         keypad?.flushTouchCorrection()
         suggestionHandler.removeCallbacks(suggestionTimer)
         detachSuggestionLayer()
+        activeEditor?.let { it.candidate = candidateLifecycle.snapshotEditor() }
         settleCandidateForFinish(nowUs())
+        val us = nowUs()
         val integ = suggestionWriter
         if (integ != null) {
-            integ.shutdown(nowUs())
+            integ.shutdown(us)
         }
         suggestionWriter = null
         suggestionEnabledApplied = false
@@ -1162,10 +1197,7 @@ class HunminInputMethodService : InputMethodService() {
         closeTrace()
         resumeCandidatesAfterHanja()
         runCatching { unregisterReceiver(hanjaReceiver) }
-        engine?.close()
-        engine = null
-        touchEngine?.close()
-        touchEngine = null
+        closeSessions(editorSessions.closeAll())
         if (ctx != 0L) {
             HunminNativeBridge.nativeCtxFree(ctx)
             ctx = 0
@@ -1177,73 +1209,65 @@ class HunminInputMethodService : InputMethodService() {
 
     override fun onWindowHidden() {
         keypad?.flushTouchCorrection()
-        settleCandidateForFinish(nowUs())
         suggestionWriter?.setSecureField(isSecureEditor, nowUs())
-        touchEngine?.candidateContextClear()
+        // FE23 (#518): hiding the window for a temporary
+        // app switch keeps the editor's composition, BackSpace snapshot
+        // history, candidate round and context ring. Do not settle/finish the
+        // pending round or clear the context here; an explicit teardown
+        // (onDestroy / eviction) settles/closes instead.
         resumeCandidatesAfterHanja()
         super.onWindowHidden()
     }
 
-    /**
-     * A new editor means a new engine.
-     *
-     * The old one is closed, which frees its hunmin_ic. Its composition is NOT
-     * committed: focus moved, and the fcitx5 adapter's equivalent (flush on
-     * reset) is a UX choice about focus loss, not a requirement. Dropping is the
-     * Android convention -- the client has already been told a new session
-     * started. Recorded here because the two frontends differ on purpose.
-     */
-    override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
-        super.onStartInput(info, restarting)
-        // KP28: the previous editor's pending text is final; release it before
-        // the old composition is dropped for this new editor.
-        keypad?.flushTouchCorrection()
-        // Classify the editor FIRST: the trace resume below must not open a
-        // sink in a password/PIN field, and everything after this reads the
-        // same shared hint rather than re-deriving the answer.
-        val wasSecure = isSecureEditor
-        currentHint = hintForInputType(info?.inputType ?: 0)
-        isSecureEditor = isSecureEditorInfo(info?.inputType ?: 0, info?.imeOptions ?: 0)
-        candidateLifecycle.setSecure(isSecureEditor)
-        if (isSecureEditor != wasSecure) {
-            Log.i(TAG, "hunmin: hint=$currentHint secure editor=$isSecureEditor")
+    private fun classifyEditor(session: EditorSession, info: EditorInfo?) {
+        session.hint = hintForInputType(info?.inputType ?: 0)
+        session.secure = isSecureEditorInfo(info?.inputType ?: 0, info?.imeOptions ?: 0)
+        session.voiceFieldId = info?.fieldId ?: 0
+    }
+
+    private fun closeSessions(sessions: List<EditorSession>) {
+        for (session in sessions) {
+            if (session.closed) continue
+            session.closed = true
+            session.engine?.close()
+            session.latinEngine?.close()
+            session.touchEngine?.close()
+            session.engine = null
+            session.latinEngine = null
+            session.touchEngine = null
         }
-        /* FE24/23: a new editor drops the old composition without delivery;
-         * settle any pending candidate round as unobserved and clear the chip
-         * before the old soft layer is freed. */
-        val newEditor = candidateLifecycle.settleNewEditor()
+    }
+
+    private fun purgeSecureSession(session: EditorSession) {
+        val conn = currentInputConnection
+        if (conn != null) {
+            session.touchEngine?.reset(conn)
+            session.engine?.reset(conn)
+            session.latinEngine?.reset(conn)
+        } else {
+            session.touchEngine?.dropComposition()
+            session.engine?.dropComposition()
+            session.latinEngine?.dropComposition()
+        }
+        session.touchEngine?.candidateContextClear()
+        session.touchEngine?.setFe24ListState(false)
+        candidateLifecycle.resetEditorState(secure = true)
+        session.candidate = CandidateEditorState(secure = true)
         keypad?.setCandidates(emptyList())
-        touchEngine?.setFe24ListState(false)
-        if (touchEngine != null) {
-            val us = nowUs()
-            if (newEditor.handle != null) {
-                suggestionWriter?.roundBoundary(newEditor.handle, null, us)
-                suggestionWriter?.ingest(us)
-            }
-            touchEngine?.candidateContextClear()
-            touchEngine?.candidateSuspend(false)
-        }
         detachSuggestionLayer()
-        suggestionSecureApplied = null
-        syncSuggestionRecordHook()
-        /* The hook attached the previous touch layer if it was still live;
-         * detach it before the old engine pair is replaced. */
-        detachSuggestionLayer()
-        engine?.close()
-        latinEngine?.close()
-        /* The hangul adapter carries TWO slots (FE7): the layer performs the
-         * language action, so `latinEngine` survives only for the paths that
-         * still address the latin slot directly. */
+    }
+
+    private fun configureFreshSession(session: EditorSession) {
         val candOpts = candidateDisplayOptions()
-        engine = if (ctx == 0L) null else HunminAdapter(ctx, layoutId, latinLayoutId, commitBehavior,
+        session.engine = if (ctx == 0L) null else HunminAdapter(ctx, layoutId, latinLayoutId, commitBehavior,
             candidateOptions = candOpts)
         /* The latin adapter is ONE-language on purpose: it is addressed directly
          * by the voice/latin paths, and the pair lives on `engine` (FE7). */
-        latinEngine = if (ctx == 0L) null else HunminAdapter(ctx, latinLayoutId, null, commitBehavior,
+        session.latinEngine = if (ctx == 0L) null else HunminAdapter(ctx, latinLayoutId, null, commitBehavior,
             candidateOptions = candOpts)
         /* KP17: the soft surface's pair, built from the fixed goal layouts —
          * never from layoutId/latinLayoutId. Independent of the hardware pair. */
-        touchEngine = if (ctx == 0L) null else HunminAdapter(
+        session.touchEngine = if (ctx == 0L) null else HunminAdapter(
             ctx, KeypadModel.SOFT_HANGUL_LAYOUT, KeypadModel.SOFT_LATIN_LAYOUT, commitBehavior,
             candidateSurface = true, candidateOptions = candOpts)
         attachTouchMixedHost()
@@ -1277,13 +1301,6 @@ class HunminInputMethodService : InputMethodService() {
         if (engine?.isUsable != true) {
             Log.e(TAG, "hunmin: layout '$layoutId' unsupported; keys will pass through")
         }
-        // The secure hint was classified at the top of onStartInput (before
-        // resumeTraceIfEnabled) so no trace sink opens on this editor.
-        currentInputConnection?.let { engine?.updatePreedit(it) }
-        // Restore the last-used Hangul/English mode from prefs (Android's
-        // InputMethodService is killed and recreated often), falling back to
-        // Hangul when there is no stored value (first install).
-        isHangulMode = modeStore.recall(KEY_HANGUL_MODE)
         /* The pair is BUILT in the Hangul language, and `isHangulMode` is the
          * person's remembered mode -- nothing was making the two agree. A
          * session started in English therefore had a service that believed
@@ -1309,30 +1326,122 @@ class HunminInputMethodService : InputMethodService() {
         }
         touchEngine?.candidateContextClear()
         touchEngine?.setFe24ListState(false)
-        if (isSecureEditor) clearChipOnly(emitDismissed = false)
+        if (isSecureEditor) {
+            candidateLifecycle.resetEditorState(secure = true)
+            clearChipOnly(emitDismissed = false)
+        }
+    }
+
+    private fun reattachSession(session: EditorSession) {
+        candidateLifecycle.setSecure(session.secure)
+        attachTouchMixedHost()
+        suggestionSecureApplied = null
+        syncSuggestionRecordHook()
         attachSuggestionLayer()
-        currentInputConnection?.let { engine?.updatePreedit(it) }
-        // The view is created once per IME window but the engine per editor, so
-        // the picker's list and selection are refreshed here rather than trusted
-        // to still match.
+        val conn = currentInputConnection
+        if (conn != null) {
+            session.touchEngine?.updatePreedit(conn)
+            session.engine?.updatePreedit(conn)
+        }
+        val shown = candidateLifecycle.shown
+        session.touchEngine?.setFe24ListState(
+            shown.isNotEmpty(), shown.firstOrNull()?.engineIndex ?: -1,
+        )
+        keypad?.setCandidates(shown)
         refreshStrip()
-        voiceFieldId = info?.fieldId ?: 0
+    }
+
+    /** A new editor gets a new engine; the original editor's session is retained
+     *  per FE23 so returning to it continues its work.
+     *  Same-editor `restarting=true` keeps the active session untouched. */
+    override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
+        super.onStartInput(info, restarting)
+        // KP28: the previous editor's pending text is final; release it before
+        // the old composition is parked or dropped.
+        keypad?.flushTouchCorrection()
+        val key = EditorKey.of(
+            info?.packageName, info?.fieldId ?: 0,
+            info?.inputType ?: 0, info?.imeOptions ?: 0,
+        )
+        val hadActive = editorSessions.active != null
+        val decision: StartInputDecision<EditorSession>
+        if (restarting && hadActive) {
+            decision = editorSessions.startInput(key, restarting = true) {
+                error("restarting with an active editor must keep it")
+            }
+        } else {
+            // Park the active session's live candidate state before the store
+            // switches away, and stop its deferred mixed worker from posting
+            // into whichever editor becomes active next.
+            activeEditor?.let {
+                it.candidate = candidateLifecycle.snapshotEditor()
+                it.touchEngine?.parkMixedWork()
+            }
+            detachSuggestionLayer()
+            decision = editorSessions.startInput(key, restarting = false) {
+                EditorSession().also { it.hangulMode = modeStore.recall(KEY_HANGUL_MODE) }
+            }
+            closeSessions(decision.retired)
+        }
+        val session = decision.session
+        when (decision.action) {
+            StartInputAction.KEEP_ACTIVE -> {
+                // Same-editor AOSP restart: preserve layer/snapshot/candidate
+                // state; only the editor hint/secure classification refreshes.
+                val wasSecure = session.secure
+                classifyEditor(session, info)
+                candidateLifecycle.setSecure(session.secure)
+                if (session.secure) {
+                    if (!wasSecure || session.touchEngine?.preedit()?.isNotEmpty() == true ||
+                        candidateLifecycle.shown.isNotEmpty() || candidateLifecycle.pendingHandle != null) {
+                        purgeSecureSession(session)
+                    }
+                }
+                if (session.secure != wasSecure) {
+                    Log.i(TAG, "hunmin: hint=${session.hint} secure editor=${session.secure}")
+                }
+                reattachSession(session)
+            }
+            StartInputAction.RESTORE_RETAINED -> {
+                // Returning to an editor retained across an app/window switch:
+                // restore its layer/snapshot/candidate state and re-present it
+                // to the editor's current connection without changing layers.
+                candidateLifecycle.restoreEditor(session.candidate)
+                classifyEditor(session, info)
+                candidateLifecycle.setSecure(session.secure)
+                if (session.secure) purgeSecureSession(session)
+                reattachSession(session)
+            }
+            StartInputAction.NEW_EDITOR -> {
+                classifyEditor(session, info)
+                candidateLifecycle.resetEditorState(secure = session.secure)
+                session.candidate = CandidateEditorState(secure = session.secure)
+                suggestionSecureApplied = null
+                configureFreshSession(session)
+                reattachSession(session)
+            }
+        }
     }
 
     override fun onFinishInput() {
         keypad?.flushTouchCorrection()
         suggestionHandler.removeCallbacks(suggestionTimer)
-        val us = nowUs()
-        settleCandidateForFinish(us)
+        val active = editorSessions.active
+        if (active == null) {
+            super.onFinishInput()
+            return
+        }
+        // FE23 (#518): temporary app/window switch parks
+        // the same editor's session instead of closing it. The base
+        // implementation calls finishComposingText on the old connection, which
+        // would commit the composing region and duplicate it on return, so it
+        // is deliberately not called while the session is retained.
+        active.candidate = candidateLifecycle.snapshotEditor()
+        active.touchEngine?.parkMixedWork()
         detachSuggestionLayer()
-        resumeCandidatesAfterHanja()
-        touchEngine?.candidateContextClear()
-        engine?.close()
-        engine = null
-        touchEngine?.close()
-        touchEngine = null
+        closeSessions(editorSessions.finishInput())
+        candidateLifecycle.resetEditorState(secure = false)
         keypad?.setCandidates(emptyList())
-        super.onFinishInput()
     }
 
     /**

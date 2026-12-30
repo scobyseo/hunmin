@@ -96,14 +96,14 @@ MUTATIONS: list[tuple[str, str, str, bool, bool, bool]] = [
         True,  # D2: #515 declined clean-empty BackSpace must reach the client, not be accepted
     ),
     # Tier D2 (InputPanel presentation) -- these were found by planting them
-    # while writing testhunminui; all four compile and pass D1, so without the
-    # D2 test they would have gone unnoticed.
+    # while writing testhunminui. D1 now also covers the panel preedit branch
+    # through the FE23 focus test; the other three still rely on D2.
     (
         "D2-preedit-never-set",
         "            ic_->inputPanel().setPreedit(text);",
         "",
         False,  # the checker does not model the panel; D2 is the guard
-        False,  # D1 asserts commits, not the panel
+        True,   # D1: the FE23 focus test asserts the panel preedit
         True,   # D2 asserts the preedit text
     ),
     (

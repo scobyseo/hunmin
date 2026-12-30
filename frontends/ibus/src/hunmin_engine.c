@@ -441,6 +441,9 @@ static void hunmin_focus_in(IBusEngine *engine) {
 
     HUNMIN_TRACE_FOCUS_IN(engine, self->state);
     publish_mode(self);
+    /* FE23 temporary focus return: republish the preserved composition and
+     * candidate window state; the layer/snapshots/context were never reset. */
+    hunmin_state_focus_in(self->state);
 }
 
 static void hunmin_focus_out(IBusEngine *engine) {
@@ -449,13 +452,23 @@ static void hunmin_focus_out(IBusEngine *engine) {
     if (!secure) { HUNMIN_SUGGESTION_HOOK_SECURE(0); HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(hunmin_suggestion_frontend_enabled()); }
     else HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(0);
     if (self->state == NULL) return;
-    /* Composing text is not lost on a focus change: deliver it, then drop the
-     * composition (fcitx5's reset() contract). */
+    /* FE23 temporary app/window switch: keep this engine/context's composing
+     * layer, BackSpace snapshot history, candidate/selection state and context
+     * ring; only clear the published presentation. */
+    hunmin_state_focus_out(self->state);
+}
+
+static void hunmin_reset(IBusEngine *engine) {
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
+    if (!self) return;
+    const gboolean secure = hunmin_editor_hint_should_bypass_engine(self->editor_hint) ? TRUE : FALSE;
+    if (!secure) { HUNMIN_SUGGESTION_HOOK_SECURE(0); HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(hunmin_suggestion_frontend_enabled()); }
+    else HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(0);
+    if (self->state == NULL) return;
+    /* Explicit reset remains the flush+reset boundary. */
     hunmin_state_flush(self->state);
     hunmin_state_reset(self->state);
 }
-
-static void hunmin_reset(IBusEngine *engine) { hunmin_focus_out(engine); }
 
 static void hunmin_page_up(IBusEngine *engine) {
     HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);

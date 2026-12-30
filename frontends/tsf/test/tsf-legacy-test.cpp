@@ -789,11 +789,11 @@ TEST_F(LegacyTest, MockEditChannelRecordsTheInterimWrites) {
     LegacyTeardown();
 }
 
-/* Issue #512 follow-up: a host termination's pending dead-copy capture is
- * part of the interim pending state. Losing focus without the OnSetFocus
- * cleanup callback runs the Dispatch focus guard; the pending dead copy is
- * cleared so a later write in a new document does not delete its text. */
-TEST_F(LegacyTest, FocusGuardCleanupClearsPendingDeadCopy) {
+/* FE23 (#518): a host termination's pending dead-copy
+ * capture belongs to the old document. Switching to a new document parks the
+ * old state (pending dead copy included) and gives the new document fresh
+ * delivery state, so new-document writes never delete the new control's text. */
+TEST_F(LegacyTest, FocusGuardSwitchToNewDocumentPreservesNewText) {
     LegacyBegin();
     if (HasFatalFailure()) {
         Teardown();
@@ -801,32 +801,40 @@ TEST_F(LegacyTest, FocusGuardCleanupClearsPendingDeadCopy) {
     }
     KeyTerminating((WPARAM)'D'); /* host termination flips to interim, queues dead-copy write */
     ASSERT_TRUE(Snap().legacyMode) << "first mid-word termination must flip to the interim path";
-    ASSERT_EQ(CtrlText(ctrl), std::wstring()) << "nothing was flushed before focus loss";
+    ASSERT_EQ(CtrlText(ctrl), std::wstring()) << "nothing was flushed before the switch";
 
-    ASSERT_EQ(tm->SetFocus(nullptr), S_OK); /* no svc->OnSetFocus callback */
-    FlushDocWrites();
-    EXPECT_EQ(CtrlText(ctrl), std::wstring()) << "focus-guarded dispatch must not write/remove anything";
+    /* A genuine new document: the old document is parked with its pending
+     * dead-copy write; the new document's delivery state starts empty. */
+    tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dm2 = new tsfmock::MockDocumentMgr(ctx2);
+    ASSERT_EQ(tm->SetFocus(dm2), S_OK);
+    FlushDocWrites(); /* Dispatch focus guard sees a non-temporary focus move */
+    EXPECT_EQ(CtrlText(ctrl), std::wstring()) << "switching documents wrote nothing into the control";
 
-    /* Model a new document's text in the control and restore focus. */
+    /* Model the new document's text in the control and compose there. */
     SetWindowTextW(ctrl, L"AB");
     SendMessageW(ctrl, EM_SETSEL, 2, 2);
-    ASSERT_EQ(tm->SetFocus(dm), S_OK);
-    FlushDocWrites();
     ASSERT_EQ(CtrlText(ctrl), std::wstring(L"AB"));
 
-    KeyTerminating((WPARAM)'L');
+    BOOL eat = FALSE;
+    svc->OnTestKeyDown(ctx2, (WPARAM)'L', 0, &eat);
+    svc->OnKeyDown(ctx2, (WPARAM)'L', 0, &eat);
+    if (Snap().composition)
+        svc->OnCompositionTerminated(tsfmock::MockContext::kCookie, nullptr);
     FlushDocWrites();
     const std::wstring after = CtrlText(ctrl);
     ASSERT_GE(after.size(), (size_t)3) << "the new key composed after the new document text";
     EXPECT_EQ(after.compare(0, 2, L"AB"), 0)
         << "a stale pendingDeadCopy_ must not delete the new control's text: " << wideToUtf8(after);
+    ctx2->Release();
+    dm2->Release();
     LegacyTeardown();
 }
 
-/* Issue #512 follow-up: a queued interim Hanja replacement drain is cancelled
- * by the Dispatch focus guard; pendingReplacement_ is cleared so a later
- * boundary drain in a new document does not write the old Hanja over it. */
-TEST_F(LegacyTest, FocusGuardCleanupClearsPendingReplacement) {
+/* FE23 (#518): a queued interim Hanja replacement drain
+ * belongs to the old document; a new document gets fresh state and its own
+ * boundary drain cannot write the old Hanja over the new word. */
+TEST_F(LegacyTest, FocusGuardSwitchToNewDocumentDoesNotReplayReplacement) {
     LegacyBegin();
     if (HasFatalFailure()) {
         Teardown();
@@ -850,27 +858,207 @@ TEST_F(LegacyTest, FocusGuardCleanupClearsPendingReplacement) {
     ASSERT_EQ(CtrlText(ctrl), word) << "the replacement is still pending";
     const std::wstring docBefore = CtrlText(ctrl);
 
-    ASSERT_EQ(tm->SetFocus(nullptr), S_OK); /* no svc->OnSetFocus callback */
-    FlushDocWrites();
-    EXPECT_EQ(CtrlText(ctrl), docBefore) << "focus-guarded dispatch cancelled the replacement drain";
+    tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dm2 = new tsfmock::MockDocumentMgr(ctx2);
+    ASSERT_EQ(tm->SetFocus(dm2), S_OK);
+    FlushDocWrites(); /* non-temporary focus move parks the old document */
+    EXPECT_EQ(CtrlText(ctrl), docBefore) << "switching documents wrote nothing into the control";
 
-    /* New document content, then a new word + boundary: a stale replacement
-     * must not overwrite the new span. */
+    /* New document content, then a new word + boundary: the old replacement
+     * belongs to the parked old document and cannot overwrite the new span. */
     SetWindowTextW(ctrl, L"AB");
     SendMessageW(ctrl, EM_SETSEL, 2, 2);
-    ASSERT_EQ(tm->SetFocus(dm), S_OK);
-    FlushDocWrites();
     ASSERT_EQ(CtrlText(ctrl), std::wstring(L"AB"));
 
-    KeyTerminating((WPARAM)'K');
+    BOOL eat = FALSE;
+    svc->OnTestKeyDown(ctx2, (WPARAM)'K', 0, &eat);
+    svc->OnKeyDown(ctx2, (WPARAM)'K', 0, &eat);
+    if (Snap().composition)
+        svc->OnCompositionTerminated(tsfmock::MockContext::kCookie, nullptr);
     FlushDocWrites();
     ASSERT_GT(CtrlText(ctrl).size(), (size_t)2) << "the new key created a live span";
-    Key(VK_SPACE);
+    BOOL spaceEat = FALSE;
+    svc->OnTestKeyDown(ctx2, VK_SPACE, 0, &spaceEat);
+    svc->OnKeyDown(ctx2, VK_SPACE, 0, &spaceEat);
     FlushDocWrites();
     const std::wstring after = CtrlText(ctrl);
     EXPECT_EQ(after.compare(0, 2, L"AB"), 0) << "new document text preserved";
     EXPECT_EQ(after.find(hanjaWide[0]), std::wstring::npos)
         << "stale pendingReplacement_ overwrote the new word: " << wideToUtf8(after);
     EXPECT_GT(after.size(), (size_t)2) << "the new word survived the boundary drain";
+    ctx2->Release();
+    dm2->Release();
+    LegacyTeardown();
+}
+
+/* FE23: a parked classic host's composition termination must recover only that
+ * document. It must not flip the active modern document to the interim path or
+ * disturb its live native composition; the stored per-document host class and
+ * legacy/delivery mode keep the two documents separate. */
+TEST_F(LegacyTest, ParkedClassicTerminationLeavesActiveNativeDocumentUntouched) {
+    _putenv_s("HUNMIN_TSF_INTERIM", "");
+    _putenv_s("HUNMIN_TSF_COMMIT_UNIT", "word");
+    LegacyBegin();
+    if (HasFatalFailure()) {
+        LegacyTeardown();
+        GTEST_SKIP() << "fixture could not start";
+    }
+    Key((WPARAM)'R');
+    Key((WPARAM)'K'); /* A classic EDIT host, native composition 가 */
+    ASSERT_FALSE(Snap().legacyMode);
+    ITfComposition *compA = Snap().composition;
+    ASSERT_NE(compA, nullptr);
+
+    HWND button = CreateWindowExW(WS_EX_TOOLWINDOW, L"BUTTON", L"",
+                                  WS_POPUP | BS_PUSHBUTTON, -32000, -32000, 200, 40,
+                                  nullptr, nullptr, nullptr, nullptr);
+    ASSERT_NE(button, nullptr);
+    ShowWindow(button, SW_SHOWNOACTIVATE);
+    SetFocus(button); /* B is a non-EDIT host */
+
+    tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+    BOOL t = FALSE, d = FALSE;
+    svc->OnTestKeyDown(ctxB, 'D', 0, &t);
+    svc->OnKeyDown(ctxB, 'D', 0, &d);
+    svc->OnTestKeyDown(ctxB, 'K', 0, &t);
+    svc->OnKeyDown(ctxB, 'K', 0, &d);
+    ASSERT_FALSE(Snap().legacyMode) << "non-edit B starts and stays native";
+    ITfComposition *compB = Snap().composition;
+    ASSERT_NE(compB, nullptr);
+    const std::wstring bDoc = ctxB->doc;
+    const std::wstring bDisplay = Snap().display;
+    ASSERT_FALSE(bDoc.empty());
+
+    /* Host terminates A's parked classic composition while B is active. */
+    ctx->HostTerminateComposition();
+    svc->OnCompositionTerminated(tsfmock::MockContext::kCookie, compA);
+    EXPECT_FALSE(Snap().legacyMode) << "A's recovery must not flip B to interim";
+    EXPECT_EQ(Snap().composition, compB) << "B's live native composition stays active";
+    EXPECT_TRUE(ctxB->compositionActive);
+    EXPECT_EQ(ctxB->doc, bDoc);
+    EXPECT_EQ(Snap().display, bDisplay);
+
+    /* B continues composing natively after A's recovery. */
+    svc->OnTestKeyDown(ctxB, 'S', 0, &t);
+    svc->OnKeyDown(ctxB, 'S', 0, &d);
+    EXPECT_FALSE(Snap().legacyMode);
+    EXPECT_TRUE(ctxB->compositionActive);
+    EXPECT_NE(Snap().display, bDisplay);
+
+    /* Returning to A restores A's own recovered classic/interim state. */
+    SetFocus(ctrl);
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    EXPECT_TRUE(Snap().legacyMode) << "classic A recovered on its own";
+    EXPECT_EQ(Snap().composition, nullptr) << "A's dead composition is not restored";
+
+    SetFocus(button);
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+    EXPECT_FALSE(Snap().legacyMode) << "B remains native after A's return";
+
+    tm->SetFocus(nullptr);
+    dmB->Release();
+    ctxB->Release();
+    DestroyWindow(button);
+    LegacyTeardown();
+}
+
+/* FE23: even when the focused window is itself an EDIT control, terminating a
+ * parked classic document's composition must not flip the active native
+ * document's legacy mode/delivery globally. */
+TEST_F(LegacyTest, ParkedClassicTerminationDoesNotFlipActiveNativeDocument) {
+    _putenv_s("HUNMIN_TSF_INTERIM", "");
+    _putenv_s("HUNMIN_TSF_COMMIT_UNIT", "word");
+    LegacyBegin();
+    if (HasFatalFailure()) {
+        LegacyTeardown();
+        GTEST_SKIP() << "fixture could not start";
+    }
+    Key((WPARAM)'R');
+    Key((WPARAM)'K'); /* A native composition 가 */
+    ASSERT_FALSE(Snap().legacyMode);
+    ITfComposition *compA = Snap().composition;
+    ASSERT_NE(compA, nullptr);
+
+    /* B starts in another document while the EDIT control is still focused:
+     * it is native (service legacy not detected yet) and has its own live
+     * native composition. */
+    tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+    BOOL t = FALSE, d = FALSE;
+    svc->OnTestKeyDown(ctxB, 'D', 0, &t);
+    svc->OnKeyDown(ctxB, 'D', 0, &d);
+    svc->OnTestKeyDown(ctxB, 'K', 0, &t);
+    svc->OnKeyDown(ctxB, 'K', 0, &d);
+    ASSERT_FALSE(Snap().legacyMode);
+    ITfComposition *compB = Snap().composition;
+    ASSERT_NE(compB, nullptr);
+    const std::wstring bDoc = ctxB->doc;
+
+    ctx->HostTerminateComposition();
+    svc->OnCompositionTerminated(tsfmock::MockContext::kCookie, compA);
+    EXPECT_FALSE(Snap().legacyMode) << "A's recovery must not flip B globally";
+    EXPECT_EQ(Snap().composition, compB);
+    EXPECT_TRUE(ctxB->compositionActive);
+    EXPECT_EQ(ctxB->doc, bDoc);
+
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    EXPECT_TRUE(Snap().legacyMode) << "A retains its own recovered classic mode";
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+    EXPECT_FALSE(Snap().legacyMode) << "B keeps its native delivery after A returns";
+
+    tm->SetFocus(nullptr);
+    dmB->Release();
+    ctxB->Release();
+    LegacyTeardown();
+}
+
+/* FE23: Deactivate disposes the active document's pending interim delivery
+ * state before disposing retained documents; its retained restore must not
+ * re-arm the active pending write after teardown. */
+TEST_F(LegacyTest, DeactivateCancelsActivePendingInterimWriteWithRetainedDoc) {
+    _putenv_s("HUNMIN_TSF_INTERIM", "1");
+    LegacyBegin();
+    if (HasFatalFailure()) {
+        _putenv_s("HUNMIN_TSF_INTERIM", "");
+        LegacyTeardown();
+        GTEST_SKIP() << "fixture could not start";
+    }
+    tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dm2 = new tsfmock::MockDocumentMgr(ctx2);
+    ASSERT_EQ(tm->SetFocus(dm2), S_OK);
+    svc->OnSetFocus(dm2, nullptr); /* park A, create B */
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr); /* park B (retained), restore A */
+    SetFocus(ctrl);
+    SetWindowTextW(ctrl, L"");
+    SendMessageW(ctrl, EM_SETSEL, 0, 0);
+
+    BOOL eat = FALSE;
+    svc->OnKeyDown(ctx, 'K', 0, &eat); /* queue kPendingWrite, do not flush */
+    ASSERT_EQ(CtrlText(ctrl), std::wstring()) << "the pending write has not run yet";
+    const std::wstring expected = Snap().display;
+    ASSERT_FALSE(expected.empty());
+
+    svc->Deactivate();
+    const std::wstring committed = CtrlText(ctrl);
+    EXPECT_EQ(committed, expected)
+        << "Deactivate committed the composing word exactly once";
+    svc->FlushPendingDocWrites();
+    /* Deactivate commits the word once (InsertBufferedWord) and discards the
+     * queued write; the retained-document restore must not replay it. */
+    EXPECT_EQ(CtrlText(ctrl), committed)
+        << "the pending interim write was cancelled, not replayed after teardown";
+    _putenv_s("HUNMIN_TSF_INTERIM", "");
+    ctx2->Release();
+    dm2->Release();
     LegacyTeardown();
 }

@@ -256,7 +256,8 @@ Classifier precedence (FE2, engine-owned; see `docs/DESIGN-CANDIDATE-MODEL.md` �
 > requirement is `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
 
 One pending suggestion round per process session (writer stores one `oid`); at most one input context records
-at a time. Focus/context change settles the old round before another context can record. The helper never
+at a time. Explicit reset/teardown and a genuine context/document change settle the old round before another
+context can record; a temporary focus/app switch preserves the context's helper/round with its layer instead. The helper never
 settles a round before the key/event that determines its outcome:
 
 | event | exact order |
@@ -267,8 +268,9 @@ settles a round before the key/event that determines its outcome:
 | **Escape / close / Hanja key** | settle open round with observed current word via round boundary (`dismissed` when unchanged, `retyped` if somehow changed), then close view; Hanja key continues §3.3. |
 | **Boundary/flush (`HUNMIN_KEY_BOUNDARY_PASS`: chord, unmapped)** | Space is FEED above, not this action. Capture observed current typed word (unchanged by boundary key), settle old round via round boundary (same `th` -> `dismissed`), close view, then existing flush commits the word once and the key passes to the client. |
 | **Language key/switch** | settle open round `mode-switched` (explicit per seq; `sd` preserved if ever selected; no `fh`), close view/clear helper round, then existing toggle; engine clears context ring on language change. |
-| **Focus/context change FE23** | capture the observed flushed/delivered word **before** reset clears the layer, settle open round via round boundary (observed; `unknown` if unobserved), close view, call `candidate_context_clear(l)`, then reset layer; IBus `hunmin_state_flush` must capture the committed word before `candidates_close` drops helper state. |
-| **Secure entry** | existing hook `secure(1)` first (settles pending `unknown` preserving `sd`, suppresses writes), then clear helper local round/view without writing, then silent reset; no window/record. `reset`/`focus_out` must not call `HOOK_SECURE(0)` while the field is still secure and must not re-enable recording before secure state is discarded. |
+| **Temporary focus/app switch FE23** | fcitx5 `InputContextFocusOut`/`IBus focus_out` suspends the context without flushing, settling, closing the helper view/round, clearing the context ring or resetting the layer. Only the published preedit/candidate/aux presentation is cleared; `focusResume`/`focus_in` republishes it from the preserved state and restores the per-context legacy suggest snapshot. Other InputContexts/engines remain isolated. |
+| **Explicit reset / teardown FE23** | capture the observed flushed/delivered word **before** reset clears the layer, settle open round via round boundary (observed; `unknown` if unobserved), close view, call `candidate_context_clear(l)`, then reset layer; IBus `hunmin_state_flush` must capture the committed word before `candidates_close` drops helper state. fcitx5 explicit `reset`/non-FocusOut deactivate and IBus `reset` use this path. |
+| **Secure entry** | existing hook `secure(1)` first (settles pending `unknown` preserving `sd`, suppresses writes), then clear helper local round/view without writing, then silent reset; no window/record. `reset` must not call `HOOK_SECURE(0)` while the field is still secure and must not re-enable recording before secure state is discarded. |
 
 Outcomes use `round_boundary(observed_word)` for observed dismissed/retyped because it compares stored
 `th`; explicit per-seq `mode-switched`/`unknown` settlements are only for those outcomes. Writer
@@ -291,7 +293,7 @@ event. FE23/secure ordering as table. Focus/rebuild explicitly calls `suspend(l,
 | Hanja trigger | F9 | `Hangul_Hanja` / `Control_R` (F9 not ours) |
 | preedit channel | client preedit or panel preedit branch | one `UpdatePreeditText` channel |
 | click/select | `HunminCandidateWord::select` -> state method | `candidate_clicked` vfunc |
-| focus/reset hook | per-context `HunminAdapter::reset` | engine `focus_out`/`reset` |
+| focus/reset hook | per-context `HunminAdapter::activate/deactivate`: `InputContextFocusIn`/`FocusOut` use `HunminState::focusResume/focusSuspend`; explicit `reset` uses `focusChange` flush+reset | engine `focus_in`/`focus_out` preserve/republish; explicit `reset` flushes+resets |
 | detail/aux | FE24 comment carries the provisional relative-confidence percentage (`NN%`) when >=2 rows are shown, else empty; auxDown stays Hanja-gloss only | FE24 detail/aux text carries `NN%` when >=2 rows are shown (fewer than two -> empty); Hanja gloss unchanged |
 
 Semantics, classifier precedence, options, FE25 fields and outcomes are shared; only `fe` and host
@@ -326,9 +328,11 @@ form (NFD) strings unchanged; no one-sided Linux normalisation exists.
 
 Use the shared session (`hunmin_session_started/now_ms/now_us/wall_ms`): suggestion `t`/`wt` at suggestion, `sd`/
 `dt` ms, `lat` µs around only engine refresh. `oid` monotonic per process session. Writer stores one
-pending round (one `oid`, up to 8 seqs), so focus/context change settles the old round before another
-context writes; never interleave rounds across contexts. Helper tracks `seq[]` and uses selected sd only
-on choose; no selection pending across events on Linux (§5.5).
+pending round (one `oid`, up to 8 seqs), so explicit reset/teardown or a genuine context/document change
+settles the old round before another context writes; never interleave rounds across contexts. A temporary
+focus switch preserves the context's helper/pending round, while another InputContext's new round still
+uses the shared writer's one-pending-round contract. Helper tracks `seq[]` and uses selected sd only on
+choose; no selection pending across events on Linux (§5.5).
 
 ### 5.3 Opt-in, timer sync and reset in the live engine process (BLOCK-6)
 
@@ -488,7 +492,7 @@ must fail closed.
   invalid fail-closed vectors.
 - **New shared glue test (no frontend host, fixture, writer compiled unconditionally):** option mapping,
   prepare/refresh, word vs syllable choose span, empty suffix delivers one trailing ASCII space and clears preedit, suspend and
-  Hanja clear, context clear focus/secure, field mapping, `on=N/rk` with multiple candidates, outcomes
+  Hanja clear, context clear on explicit reset/secure (temporary focus retains), field mapping, `on=N/rk` with multiple candidates, outcomes
   order (feed changes word -> `retyped` with new final word; boundary unchanged -> `dismissed`; Backspace
   changed -> `retyped` incl. empty word; language -> `mode-switched`; secure -> `unknown` preserving sd;
   shutdown), judged-display `th` test (autoswitch/judged display differs, `th` hashes raw typed word),
@@ -502,14 +506,14 @@ must fail closed.
   commit; F9 with FE24 open settles/suspends/opens Hanja and unsuspends on open failure; F9 close/reset
   does not leave suspended; Left/Right closes and declines (not accepted), Up/Down/Page stay open;
   Escape/decline keeps text; word vs syllable span and empty suffix delivering one trailing space; FE18 Backspace closes and delete-all
-  then new word suggests; focus/reset clears context/prev word; secure open round -> unknown/no record;
+  then new word suggests; temporary focus switch preserves per-context layer/snapshots/candidate/context and explicit reset clears context/prev word; secure open round -> unknown/no record;
   `CandidateEnabled=false` no window; no-data layout no window; two contexts settle the first open round on
-  focus change before the second records (one process pending round); default-build presentation still
+  explicit reset/context teardown before the second records (one process pending round), while temporary focus preserves the first context; default-build presentation still
   works; flag-on suggestion assertions. The shared glue/layer test (and IBus D1 state test) drives a non-default
   selection bindings (§2.7, including the legacy `candidate_select_key` compatibility path and default F1/F2 rank bindings), checks stale choose, and re-runs the normal classifier path.
 - **IBus D1/D2 (`engine-d1-ibus`, `engine-d2-ibus-ui`):** same at sink/bus level: one lookup table page
   9, click/Return/Down/Escape, Left/Right returns 0, Hanja/FE24 owner close isolation, Hanja open
-  failure unsuspends, focus/reset/context, PASSWORD suppression with open round, new GSettings rows/UI
+  failure unsuspends, temporary focus_out/in retention and explicit reset/context, PASSWORD suppression with open round, new GSettings rows/UI
   reset nonce with startup baseline (no duplicate reset after an offline reset), reset clearing **all**
   live state instances/contexts in the process (two-context test: both helpers/rounds cleared, no stale
   settle/write), reset while `HUNMIN_SUGGESTION_ENABLED=0`, live opt-in/timer resync, flag-on schema-valid
@@ -588,7 +592,7 @@ ctest --test-dir build-462 -j12 \
    observable; `kept` settles at choose with `dt`/`sd`; consistent with FE25 word-boundary rule.
 6. **Performance/IO:** prepare must be warmed off the key path at the named init/config sites; refresh
    latency on key path; writer lock/ring IO outside `lat` measured separately; one process pending round,
-   multi-context settlement on focus change.
+   multi-context settlement on explicit reset/context teardown, with temporary focus retention.
 7. **Other layouts/English:** only data-served pairs serve; no frontend layout branch; English completion
    not included until measured and ruled.
 

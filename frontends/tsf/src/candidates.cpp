@@ -132,12 +132,19 @@ public:
     explicit HunminCandidates(CandBackend &backend) : backend_(&backend) {}
     ~HunminCandidates() override {
         StopMixed();
+        if (legacySuggest_) {
+            hunmin_suggest_state_free(legacySuggest_);
+            legacySuggest_ = nullptr;
+        }
         hunmin_conversion_free(conv_);
         if (suggestPic_) {
             suggestPic_->Release();
             suggestPic_ = nullptr;
         }
     }
+
+    bool parked_ = false; /* FE23: this document is parked while another is active */
+    hunmin_suggest_state *legacySuggest_ = nullptr;
 
     /* --- Hanja flow state (existing; Hanja only) --- */
     bool candActive_ = false;
@@ -239,8 +246,16 @@ public:
 
     void Close() override {
         InvalidateMixed();
+        if (legacySuggest_) {
+            hunmin_suggest_state_free(legacySuggest_);
+            legacySuggest_ = nullptr;
+        }
         if (conv_ && convCtx_ == backend_->EngineContext())
             hunmin_conversion_cancel(conv_);
+        /* Closing the legacy Hanja flow also ends any process-global legacy
+         * list/prefix session, even when no conversion object was allocated. */
+        if (backend_ && backend_->EngineContext())
+            hunmin_suggest_cancel(backend_->EngineContext());
         backend_->SetConversionDisplay("");
         candActive_ = false;
         candCount_ = 0;
@@ -893,7 +908,73 @@ public:
         if (!restoreOnly) ScheduleMixed();
     }
 
-    void PollMixed() override { DrainMixedReady(); }
+    void PollMixed() override {
+        if (parked_ || (backend_ && !backend_->DeliveryHasFocus()))
+            return;
+        DrainMixedReady();
+    }
+    void SaveLegacyState() override {
+        if (!backend_ || !backend_->EngineContext()) {
+            if (legacySuggest_) {
+                hunmin_suggest_state_free(legacySuggest_);
+                legacySuggest_ = nullptr;
+            }
+            return;
+        }
+        if (legacySuggest_) {
+            hunmin_suggest_state_free(legacySuggest_);
+            legacySuggest_ = nullptr;
+        }
+        legacySuggest_ = hunmin_suggest_state_save(backend_->EngineContext());
+    }
+    void RestoreLegacyState() override {
+        hunmin_ctx *ctx = backend_ ? backend_->EngineContext() : nullptr;
+        if (!ctx) {
+            if (!parked_ && legacySuggest_) {
+                hunmin_suggest_state_free(legacySuggest_);
+                legacySuggest_ = nullptr;
+            }
+            return;
+        }
+        if (legacySuggest_) {
+            hunmin_suggest_state_restore(ctx, legacySuggest_);
+            /* A temporary-focus park keeps its snapshot until the actual
+             * focus return (ResumeFromInactive unparks first); exchanges
+             * while still unfocused must not consume it. */
+            if (!parked_) {
+                hunmin_suggest_state_free(legacySuggest_);
+                legacySuggest_ = nullptr;
+            }
+        } else {
+            /* No snapshot means the flow has no saved legacy state (closed,
+             * failed save or explicitly reset): clear any stale process-global
+             * list/session rather than inheriting another document's. */
+            hunmin_suggest_cancel(ctx);
+        }
+    }
+    void ParkForInactive() override {
+        if (!parked_) {
+            parked_ = true;
+            SaveLegacyState();
+        }
+        /* Keep deferred mixed work: PollMixed stays quiet until resume (the
+         * worker may still complete into the owner-ready slot). */
+        candWnd_.Hide();
+    }
+    void ResumeFromInactive() override {
+        if (!parked_)
+            return;
+        if (backend_ && !backend_->DeliveryHasFocus())
+            return;
+        parked_ = false;
+        RestoreLegacyState();
+        PollMixed(); /* publish a mixed result that became ready while parked */
+        ITfContext *pic = backend_ ? backend_->LastCtx() : nullptr;
+        if (pic && suggestActive_)
+            UpdateSuggestionWindow();
+        else if (pic && candActive_)
+            Update(pic);
+    }
 
     void OnKeyDeliverySettled(ITfContext *pic, bool restoreOnly = false) override {
         InvalidateMixed();

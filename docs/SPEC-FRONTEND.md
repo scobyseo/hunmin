@@ -313,16 +313,11 @@ read or replace the selection the key does nothing, and the design document
 records which frontend can.
 *Ruling:* issue #389 (Track 4, #286).
 
-### FE23. A focus change settles the word, and no note crosses documents
+### FE23. Focus changes preserve each editor's working state and no note crosses documents
 
-When the focused document changes, the pending word is settled before the next
-key, and no note recorded for the previous document is used in the new one. A
-new context of the same document may keep it. What settling means is the
-frontend's: fcitx5 and IBus deliver the word to the old context and reset;
-Android closes the editor's session without delivering it (the Android
-convention); TSF treats the word as committed text the old document already
-holds, drops the layer's copy, and re-adopts the host's fused copy only within
-the same document manager. *Ruling:* issue #401, 2026-12-18.
+When focus moves away from an editor or document — including to another application where the person may type — the input work in the editor left behind (in-flight composition, BackSpace snapshot history, candidate/selection state) is preserved for that editor and does not enter or alter another editor or document. Returning to an editor restores its preserved work, and whatever action the person takes next (typing, BackSpace, candidate choice, boundary/commit) continues that work.
+
+Keys that arrive for an editor without focus pass through untouched: they are not claimed, not fed to its layer, and start no composition or write. A different document or editor must not receive notes or state from another. Explicit teardown — closing the editor/document, deactivation, secure-field reset, or configuration reset where applicable — discards the preserved state.
 
 
 ### FE24. One candidate model for word completion and typo correction, presented by every frontend (REQUESTED)

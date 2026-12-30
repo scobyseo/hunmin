@@ -82,7 +82,51 @@ bool CTextService::HasEditContextFocus(ITfContext *pic) {
  * context still has keyboard focus before a timer/FlushPending writes. */
 bool CTextService::DeliveryHasFocus() { return HasEditContextFocus(lastCtx_); }
 
-void CTextService::OnDeliveryFocusLost() { DiscardInFlightWord(); }
+/* FE23: a null focused document (window switch) or a keystroke-focus loss on
+ * the same context is temporary and preserves the editor's work; a non-null
+ * focus on another context/document is not. */
+bool CTextService::DeliveryFocusIsTemporaryLoss() {
+    if (!threadMgr_)
+        return !keyFocus_;
+    ITfDocumentMgr *focus = nullptr;
+    const HRESULT hr = threadMgr_->GetFocus(&focus);
+    if (FAILED(hr))
+        return !keyFocus_;
+    if (!focus)
+        return true;
+    ITfContext *top = nullptr;
+    bool sameCtx = false;
+    if (SUCCEEDED(focus->GetTop(&top)) && top && lastCtx_)
+        sameCtx = (top == lastCtx_);
+    if (top)
+        top->Release();
+    focus->Release();
+    if (!sameCtx)
+        return false;
+    return !keyFocus_;
+}
+
+void CTextService::OnDeliveryFocusLost() {
+    /* A non-null focus on another context/document was observed without an
+     * OnSetFocus callback: switch to that document's state (parking the old
+     * document) so no pending write reaches the new one. If there is no
+     * focused context, fall back to the explicit discard cleanup. */
+    if (threadMgr_) {
+        ITfDocumentMgr *focus = nullptr;
+        if (SUCCEEDED(threadMgr_->GetFocus(&focus)) && focus) {
+            ITfContext *pic = nullptr;
+            if (SUCCEEDED(focus->GetTop(&pic)) && pic) {
+                ApplyContextChange(pic);
+                pic->Release();
+            }
+            focus->Release();
+            return;
+        }
+        if (focus)
+            focus->Release();
+    }
+    DiscardInFlightWord();
+}
 
 void CTextService::DiscardInFlightWord() {
 #ifdef HUNMIN_SUGGESTION_RECORD
@@ -178,6 +222,22 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
 
 STDMETHODIMP CTextService::OnTestKeyDownImpl(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
     (void)lParam;
+    /* FE23: without a focused edit context the key belongs to the app
+     * unchanged - pass through before any state mutation (candidate undo,
+     * pending writes, mixed polling, layer feed or claim). */
+    if (!HasEditContextFocus(pic)) {
+        if (pfEat)
+            *pfEat = FALSE;
+        hunmin_logger.log(" no edit-context focus -> pass\n");
+        return S_OK;
+    }
+    /* A key in another document must not consult notes recorded against the
+     * previous one - the down phase repeats this in TrackKeyContext, and the
+     * test phase reaches the boundary path (space, Enter) first. */
+    SettleOldDocumentNotes(pic);
+    RefreshHostClass();
+    if (cand_)
+        cand_->ResumeFromInactive();
     /* Backspace before a queued selected candidate settles: the selection is
      * undone (backspace-undone, local judgement discarded, no mode switch). */
     if (wParam == VK_BACK && cand_ && cand_->HasQueuedSelectedCandidate()) {
@@ -192,20 +252,6 @@ STDMETHODIMP CTextService::OnTestKeyDownImpl(ITfContext *pic, WPARAM wParam, LPA
     /* A new classification invalidates the previous test-phase feed (the
      * host may not have called OnKeyDown for it). */
     testDeclinedKey_ = 0;
-    /* Issue #420: without a focused edit context the key belongs to the app
-     * unchanged - do not feed the layer and do not claim it. The same early
-     * answer runs before every key class (Ctrl/Alt chords and passage keys
-     * included), so every key takes the same path. */
-    if (!HasEditContextFocus(pic)) {
-        if (pfEat)
-            *pfEat = FALSE;
-        hunmin_logger.log(" no edit-context focus -> pass\n");
-        return S_OK;
-    }
-    /* A key in another document must not consult notes recorded against the
-     * previous one - the down phase repeats this in TrackKeyContext, and the
-     * test phase reaches the boundary path (space, Enter) first. */
-    SettleOldDocumentNotes(pic);
     if (wParam == VK_BACK)
         LogHostState(pic, clientId_, composition_, "bs-state", "test", 0);
     /* Editor hint (#344): a secure field is raw input in BOTH phases. The
@@ -366,6 +412,18 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
 }
 
 STDMETHODIMP CTextService::OnKeyDownImpl(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
+    /* FE23: no-focus keys pass through untouched before candidate undo, pending
+     * writes, mixed polling or any layer/composition mutation. */
+    if (!HasEditContextFocus(pic)) {
+        if (pfEat)
+            *pfEat = FALSE;
+        hunmin_logger.log(" no edit-context focus -> pass\n");
+        return S_OK;
+    }
+    TrackKeyContext(pic);
+    RefreshHostClass();
+    if (cand_)
+        cand_->ResumeFromInactive();
     if (wParam == VK_BACK && cand_ && cand_->HasQueuedSelectedCandidate()) {
         if (delivery_)
             delivery_->DropPendingCandidateDrain();
@@ -374,21 +432,11 @@ STDMETHODIMP CTextService::OnKeyDownImpl(ITfContext *pic, WPARAM wParam, LPARAM 
     /* Same entry flush as the test phase: whichever callback the host
      * reaches first settles the previous key's doc write. */
     FlushPendingDocWrites();
-    /* Issue #420: the same no-focus pass as OnTestKeyDown, before every key
-     * class (modifier/passage/chord and composition alike). */
-    if (!HasEditContextFocus(pic)) {
-        testDeclinedKey_ = 0;
-        if (pfEat)
-            *pfEat = FALSE;
-        hunmin_logger.log(" no edit-context focus -> pass\n");
-        return S_OK;
-    }
     if (HintBypass(pic)) {
         if (pfEat)
             *pfEat = FALSE;
         return S_OK;
     }
-    TrackKeyContext(pic);
     hunmin_logger.log("OnKeyDown wParam=%lu layer=%p\n", (unsigned long)wParam, (void *)preedit_);
     if (pfEat)
         *pfEat = FALSE;
@@ -589,18 +637,30 @@ bool CTextService::CaptureTypedWordPrecomposed(std::string *out) {
 
 /* FE23 + FE24/FE25: settle and transition the key/document context.
  *
- * Ordering (design §3.3): compute oldDoc/newDoc first, capture the whole typed
- * word and settle any pending suggestion round BEFORE detaching/clearing; on a
- * different document manager end the old composition with context-ring
- * insertion suppressed (DetachCompositionForDocumentChange, never commit_word
- * first), then clear the context ring AFTER the detach and reset the old
- * layer word (also for the interim/no-composition case). A same-document view
- * keeps the context ring and the fused-copy note and closes only the
- * suggestion. */
+ * A same-document view keeps the layer, context ring and fused-copy note,
+ * closes/settles the suggestion, cancels the old view's pending delivery and
+ * detaches the old composition preserving the context ring. A different
+ * document manager parks the active document's complete DocState keyed by
+ * manager (layer, candidate flow, composition, notes, mode and delivery state)
+ * and gives the new document fresh isolated state or restores its parked one. */
 void CTextService::ApplyContextChange(ITfContext *pic) {
-    if (lastCtx_ == pic)
+    if (lastCtx_ == pic) {
+        /* Focus returned to the same context/document: re-arm any interim
+         * operation parked during the temporary focus loss. */
+        if (delivery_)
+            delivery_->ResumePending();
         return;
+    }
     if (!lastCtx_) {
+        if (!preedit_ || !cand_) {
+            ITfDocumentMgr *doc = nullptr;
+            if (pic)
+                pic->GetDocumentMgr(&doc);
+            CreateFreshDocState(pic, doc, hangulMode_);
+            if (doc)
+                doc->Release();
+            return;
+        }
         lastCtx_ = pic;
         if (lastCtx_)
             lastCtx_->AddRef();
@@ -612,6 +672,19 @@ void CTextService::ApplyContextChange(ITfContext *pic) {
     if (pic)
         pic->GetDocumentMgr(&newDoc);
     const bool sameDocument = oldDoc && newDoc && oldDoc == newDoc;
+    if (!sameDocument) {
+        /* FE23: a genuine document switch parks the active document's layer,
+         * BackSpace snapshot history, candidate flow, composition and notes
+         * under its document manager and gives the new document fresh/restored
+         * state. Input in the new document never sees the old document's
+         * state; returning restores it. */
+        if (oldDoc)
+            oldDoc->Release();
+        if (newDoc)
+            newDoc->Release();
+        SwitchDocumentContext(pic);
+        return;
+    }
     if (oldDoc)
         oldDoc->Release();
     if (newDoc)
@@ -620,15 +693,10 @@ void CTextService::ApplyContextChange(ITfContext *pic) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyAbandonPending();
 #endif
-    /* Issue #512 / FE24: a document/context transition invalidates every
-     * pending interim operation (regular posted write/boundary drain,
-     * candidate drain, replacement/dead-copy text, span/control bookkeeping)
-     * BEFORE lastCtx_ updates, using the focus-loss cleanup contract; the
-     * candidate-drain refusal callback settles the selected round UNKNOWN
-     * before the context settlement below. This prevents a stale old-span
-     * write into the old control or the new document's control; the ring and
-     * fused-copy note are still governed by the FE23 same/different-document
-     * branches below. */
+    /* Issue #512 / FE24: a same-document context/view transition invalidates
+     * every pending interim operation for the old control so it cannot write
+     * stale span text into a different view; the layer, context ring and
+     * fused-copy note stay with the document (same-document branch below). */
     if (delivery_)
         delivery_->DiscardPendingState();
     std::string finalWord;
@@ -636,22 +704,11 @@ void CTextService::ApplyContextChange(ITfContext *pic) {
     if (cand_)
         cand_->OnContextChange(finalWord, have && !finalWord.empty());
     hostInsertPending_ = false;
-    if (!sameDocument) {
-        if (!hostFusedCopy_.empty())
-            hunmin_logger.log(" context switch: dropping the fused copy note (%zu chars)\n", hostFusedCopy_.size());
-        hostFusedCopy_.clear();
-        DetachCompositionForDocumentChange();
-        if (preedit_) {
-            hunmin_buffered_preedit_candidate_context_clear(preedit_);
-            hunmin_buffered_preedit_reset(preedit_);
-        }
-    } else {
-        /* another context of the same document: keep the ring and the
-         * fused-copy note; detach the old composition if it belongs to the old
-         * context without ComposeReset wiping the ring (FE23). */
-        if (composition_ && compCtx_ && compCtx_ != pic)
-            DetachCompositionPreservingContext();
-    }
+    /* another context of the same document: keep the ring and the
+     * fused-copy note; detach the old composition if it belongs to the old
+     * context without ComposeReset wiping the ring (FE23). */
+    if (composition_ && compCtx_ && compCtx_ != pic)
+        DetachCompositionPreservingContext();
     lastCtx_->Release();
     lastCtx_ = pic;
     if (lastCtx_)

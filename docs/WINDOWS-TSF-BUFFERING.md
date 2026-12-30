@@ -156,7 +156,13 @@ that would settle it.
 
 ## Window-switch focus loss discards the word and pending interim writes (2026-12-27, issue #512)
 
-TSF20 defined keystroke focus loss (`ITfKeyEventSink::OnSetFocus(FALSE)`), and #401 scoped the
+> **Superseded 2026-12-29 (issue #518):** the temporary-focus-loss discard below is the
+> #512 measurement history and is no longer current. Temporary focus loss now preserves
+> the same document's work; see "Per-document focus retention (2026-12-29, issue #518)"
+> below for the current mechanism. The `DiscardPendingState`/`DiscardInFlightWord` cleanup
+> remains for explicit teardown and genuine different-context moves.
+
+The earlier unfocused-key rule defined keystroke focus loss (`ITfKeyEventSink::OnSetFocus(FALSE)`), and #401 scoped the
 client-text notes to one document manager, but the thread manager's null focus
 (`ITfThreadMgrEventSink::OnSetFocus(nullptr, prev)`) — the window switch to another app/thread — was
 ignored: `CTextService::OnSetFocus` only acted on a non-null document manager. Returning to the same
@@ -209,6 +215,23 @@ Tests: `PassthroughBoundaryTest.ThreadMgrNullFocusLossDiscardsInFlightWordWithou
 
 Not measured here: live host/window-switch replay remains `[person]` (environment-bound); tier-F1 is
 `[ctest]`.
+
+## Per-document focus retention (2026-12-29, issue #518)
+
+Current FE23 behavior: a temporary focus loss (thread-manager null focus or key-sink focus false)
+keeps the active document's layer, BackSpace snapshot stack, composition, candidate flow, notes and
+pending interim operations; a different document manager parks the active document's `DocState`
+(layer, candidate flow, composition, notes, `hangulMode`, and `DeliveryState` from
+`Delivery::SaveState`) keyed by that manager, gives the new document fresh isolated state, and
+restores the parked state on return. Unfocused keys still pass through untouched in both key
+phases (`HasEditContextFocus`). A queued interim write/drain or candidate drain parked with the old
+document re-arms on return (`Delivery::ResumePending`); the mixed worker is parked/hidden with the
+candidate flow (`Candidates::ParkForInactive`) and resumed on return (`ResumeFromInactive`).
+`OnUninitDocumentMgr`, config apply and `Deactivate` dispose retained states; explicit teardown
+still uses `DiscardInFlightWord`/`Delivery::DiscardPendingState` and settles pending FE25 rounds.
+The current tests are the `FE23`/focus-switch cases in `tsf-passthrough-test.cpp`,
+`tsf-suggestion-test.cpp` and `tsf-legacy-test.cpp` (default and `HUNMIN_SUGGESTION_RECORD=ON`
+builds); live host replay remains `[person]`.
 
 ## The automatic switch, measured live (2026-11-02, issue #216)
 

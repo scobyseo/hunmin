@@ -19,23 +19,51 @@
 
 #include <string>
 
-namespace {
-/* The interim path writes the document through EDIT-family window messages
- * (EM_REPLACESEL), so the host test that matters is the CONTROL CLASS, not a
- * guess about the host's TSF support: EDIT, RichEdit20W, RICHEDIT50W. */
-bool IsClassicEditHost() {
+void CTextService::RefreshHostClass() {
+    /* The interim path writes the document through EDIT-family window messages
+     * (EM_REPLACESEL), so the host test that matters is the CONTROL CLASS, not
+     * a guess about the host's TSF support: EDIT, RichEdit20W, RICHEDIT50W.
+     * Record it on the active document while its own window has focus; a
+     * parked document's termination callback later cannot rely on GetFocus(). */
     HWND focus = GetFocus();
     if (!focus)
-        return false;
+        return;
     wchar_t cls[64] = {0};
     if (!GetClassNameW(focus, cls, 64))
-        return false;
-    return _wcsnicmp(cls, L"EDIT", 4) == 0 || _wcsnicmp(cls, L"RICHEDIT", 8) == 0;
+        return;
+    hostClassicEdit_ = _wcsnicmp(cls, L"EDIT", 4) == 0 || _wcsnicmp(cls, L"RICHEDIT", 8) == 0;
 }
-} /* namespace */
 
 STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition *pComposition) {
-    (void)pComposition;
+    /* Route by the terminated composition/context: a parked document's live
+     * composition can be terminated by its host while another document is
+     * active. Do not let that mutate the active document's state. */
+    if (pComposition && composition_ != pComposition) {
+        for (auto it = retainedDocs_.begin(); it != retainedDocs_.end(); ++it) {
+            if ((*it)->composition == pComposition) {
+                std::unique_ptr<DocState> target = std::move(*it);
+                retainedDocs_.erase(it);
+                DetachSuggestionLayer();
+                ExchangeActiveDoc(*target); /* active: parked document; target: current active */
+                OnCompositionTerminated(ecWrite, pComposition);
+                ExchangeActiveDoc(*target); /* restore current active, target gets updated parked doc */
+                retainedDocs_.push_back(std::move(target));
+                SyncSuggestionEngine();
+                if (delivery_)
+                    delivery_->ResumePending();
+                if (cand_)
+                    cand_->ResumeFromInactive();
+                return S_OK;
+            }
+        }
+        /* Unknown/dead composition: never touch the active document. */
+        hunmin_logger.log("OnCompositionTerminated unknown comp=%p -> ignored\n", (void *)pComposition);
+        return S_OK;
+    }
+    if (!pComposition && !composition_) {
+        hunmin_logger.log("OnCompositionTerminated null comp with no active composition -> ignored\n");
+        return S_OK;
+    }
     hunmin_logger.log("OnCompositionTerminated comp=%p display=%zu self=%d\n", (void *)composition_, ComposeDisplay().size(), endingSelf_ ? 1 : 0);
     if (compCtx_)
         LogHostStateInSession(compCtx_, ecWrite, composition_, "comp-state", "terminated-before", compText_.size());
@@ -115,14 +143,12 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
      *     verdict about its control: stay native and hand the fused copy to
      *     the next composition, which REPLACES it instead of appending
      *     after it. */
-    if (IsClassicEditHost()) {
+    if (hostClassicEdit_) {
         hunmin_logger.log("legacy detection: mid-word host termination (compText=%zu display=%zu) -> interim path\n", compText_.size(),
                           ComposeDisplay().size());
-        legacyMode_ = true;
-        UseDelivery(HUNMIN_TSF_DELIVERY_INTERIM);
-        /* This host can no longer carry the automatic switch (ruled 2026-11-02):
-         * the layer is told, so the option and the key path agree. */
-        ApplyAutoswitch();
+        /* A parked document's recovery must flip only that document's legacy
+         * mode/delivery; the active document stays as it was. */
+        SetActiveLegacyMode(true);
         /* What is dead in the doc = the WHOLE composition text (compText_:
          * nothing under this composition was ours to keep there - the
          * interim path rebuilds the word from the LIVE buffers and live
@@ -515,17 +541,6 @@ void CTextService::DetachCompositionPreservingContext() {
     const std::wstring text = HunminUtf8ToWidePrecomposed(hunmin_buffered_preedit_commit_word(preedit_));
     conversionDisplay_.clear();
     (void)CompositionEndWithStatus(compCtx_, text, false, true);
-}
-
-/* FE23: on a different document manager the old composition's word is already
- * the old document's text; end the composition WITHOUT commit_word (which
- * would insert the old word into the context ring) and let the caller clear
- * the ring AFTER this detach. */
-void CTextService::DetachCompositionForDocumentChange() {
-    if (!composition_ || !compCtx_)
-        return;
-    const std::wstring text = ComposeDisplay();
-    (void)CompositionEndWithStatus(compCtx_, text, true);
 }
 
 /* The NATIVE boundary insert (the native half of the delivery seam):

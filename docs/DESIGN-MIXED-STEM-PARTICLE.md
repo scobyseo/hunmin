@@ -168,7 +168,7 @@ handling.
 - **Unchanged scope.** No new setting row (FE17/FE26 unchanged; FE24 trial
   display/selection defaults and #308 show/select policy remain), no change to
   ReqMode8's formula, ReqMode9's guard, ReqMode10, ReqMode13's data gate,
-  Hanja/FE21 suspension, FE23 settlement, Android physical-keyboard candidate
+  Hanja/FE21 suspension, FE23 focus retention/teardown, Android physical-keyboard candidate
   surface (still out of scope per KP27). The existing candidate
   `language`/`source_kind`/`opposite` accessors are extended with a new
   source-kind string value; no existing signature changes. The deferred mixed
@@ -941,7 +941,7 @@ publish).**
    - **Invalidation/cancellation:** every key (`process_key`), Backspace,
      boundary/commit, **candidate selection (`candidate_choose`/
      `candidate_choose_at`)**, `candidate_context_clear`, mode/language toggle,
-     layout change, Hanja suspend, secure-field/focus change, option change
+     layout change, Hanja suspend, secure-field transition, explicit reset/teardown (temporary focus change parks without cancelling), option change
      affecting the model/list, layer unbind or teardown increments the shared
      `job_seq` and the layer generation, calls `cancel` on the outstanding
      request (if any), which marks the job cancelled so the worker skips queued
@@ -1356,7 +1356,7 @@ candidate adds no new UI surface or per-frontend logic:
   remains unchanged.
 - **Security and disabled paths:** secure fields suppress candidate display,
   mixed generation/choose and FE25 recording exactly as for other candidates;
-  Hanja/FE21 suspends/hides and resumes; FE23 focus changes settle/clear; data
+  Hanja/FE21 suspends/hides and resumes; FE23 temporary focus changes preserve and republish, explicit teardown settles/clears; data
   absent/broken disables only the mixed offer; autoswitch OFF disables the
   entire Latin candidate path (ReqMode5/14 unchanged); no new config row,
   asset, user-word write or raw-text storage is added. `FE11` ownership and the

@@ -22,6 +22,16 @@ internal data class BoundarySettlement(
     val dismissed: List<ShownCandidate>,
 )
 
+/** Per-editor candidate state retained across a temporary app/window switch
+ *  (FE23, issue #518). The context-level prepare state
+ *  and monotonic round counter stay service-wide in CandidateLifecycle. */
+internal data class CandidateEditorState(
+    val secure: Boolean = false,
+    val hanjaSuspended: Boolean = false,
+    val shown: List<ShownCandidate> = emptyList(),
+    val handle: RoundHandle? = null,
+)
+
 /**
  * The service-side candidate lifecycle state (#463 §3.2). Replaces scattered
  * service fields with one object whose transitions are assertable in tier E1.
@@ -146,6 +156,32 @@ internal class CandidateLifecycle {
     fun settleNewEditor(): BoundarySettlement {
         hanjaSuspended = false
         return settle(null)
+    }
+
+    /** Capture this editor's candidate state before parking it (FE23). */
+    fun snapshotEditor(): CandidateEditorState = CandidateEditorState(
+        secure = secure,
+        hanjaSuspended = hanjaSuspended,
+        shown = shownValue,
+        handle = handle,
+    )
+
+    /** Restore a parked editor's candidate state without touching the shared
+     *  prepare state or round-id counter. */
+    fun restoreEditor(state: CandidateEditorState) {
+        secure = state.secure
+        hanjaSuspended = state.hanjaSuspended
+        shownValue = state.shown
+        handle = state.handle
+    }
+
+    /** Reset only the per-editor state for a fresh editor; prepare state and
+     *  round-id monotonicity stay service-wide. */
+    fun resetEditorState(secure: Boolean = false) {
+        this.secure = secure
+        hanjaSuspended = false
+        shownValue = emptyList()
+        handle = null
     }
 
     fun suspendForHanja(): Boolean {
