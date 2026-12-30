@@ -219,7 +219,9 @@ that clears layer state:
   (swapped with the active flow in `ExchangeActiveDoc`); `HunminCandidates::SaveLegacyState`/
   `RestoreLegacyState` swap the shared legacy Hanja list/session so parked teardown cannot clear
   the active document's list, and a temporarily unfocused candidate flow keeps its snapshot across
-  exchanges until `ResumeFromInactive` actually unparks on focus return.
+  exchanges until `ResumeFromInactive` actually unparks on focus return. `Close()` cancels the
+  process-global legacy list/session even without an allocated conversion, so config reset clears
+  legacy state before retained-document disposal and cannot re-capture stale prefix/list state.
 - **`word_cap` half-flush:** `process_key` returns the flushed half as `out.commit`; the layer
   records it in `client_prefix` and clears the context ring. TSF delivers it, refreshes after
   delivery settles; `choose` replaces only the remaining held span; if nothing is held refresh

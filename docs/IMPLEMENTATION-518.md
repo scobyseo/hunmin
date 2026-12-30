@@ -81,15 +81,18 @@ the SPEC carries only current-state text.
   termination there, then re-parks it, so it cannot corrupt the active
   document, flip its native/interim mode, or leave the parked one dead. An
   unknown composition is ignored.
-- Full teardown: active `OnUninitDocumentMgr` disposes matching active/parked
-  state; `DisposeActiveDocument`/`DisposeDocState` end host compositions, settle
-  pending FE25 rounds as `UNKNOWN` preserving `sd`, discard pending interim
-  state and clear delivery state; `DisposeRetainedDocs` runs on
-  `OnUninitDocumentMgr`/destruction, `Deactivate` and config apply.
+- Full teardown: `OnUninitDocumentMgr` disposes the matching document only —
+  the active document via `DisposeActiveDocument` or one parked document via
+  `DisposeDocState`. `DisposeActiveDocument`/`DisposeDocState` end host
+  compositions, settle pending FE25 rounds as `UNKNOWN` preserving `sd`,
+  discard pending interim state and clear delivery state; `DisposeRetainedDocs`
+  loops over all parked states on destruction, `Deactivate` and config apply.
   `ApplyConfigStore` calls `ResetActiveForRebuild(true)` to settle pending
   rounds as `mode-switched` before dropping any queued interim candidate drain
-  silently, end the active composition, flush its word and clear active
-  delivery before disposing retained states and rebuilding the layer. `Deactivate` disposes the active document first (unadvising the sinks),
+  silently, end the active composition, flush its word, clear active delivery
+  and `cand_->Close()` also cancels the process-global legacy list/session even
+  when no conversion object exists, before disposing retained states and
+  rebuilding the layer. `Deactivate` disposes the active document first (unadvising the sinks),
   then retained documents, before shutting down the shared suggestion session;
   a retained-document disposal does not resume pending active delivery when no
   active document remains.
@@ -105,12 +108,19 @@ the SPEC carries only current-state text.
   `RestoreLegacyState` also swap that state with the active flow inside
   `ExchangeActiveDoc`, so disposing parked A restores A's own (possibly empty)
   legacy state for its teardown and then restores active B's list/session
-  unchanged.
+  unchanged. If B is temporarily unfocused (`parked_` true), its snapshot is
+  kept until `ResumeFromInactive` actually unparks on focus return; a parked
+  flow with no snapshot cancels any stale global state on restore. `Close()`
+  also ends the process-global legacy list/session (not only an allocated
+  conversion), so config reset cannot let retained-document disposal re-capture
+  stale prefix/list state while active B is unfocused.
 - Tests: `tsf-passthrough-test.cpp`, `tsf-suggestion-test.cpp`,
   `tsf-legacy-test.cpp` (tier-F1 default and `HUNMIN_SUGGESTION_RECORD=ON`),
-  including parked Hanja-list teardown isolation (focused and temporarily
-  unfocused, list and prefix-session step), active config-apply composition end
-  and queued-drain `mode-switched` settlement, mixed classic/modern
+  including parked Hanja-list teardown/termination isolation (focused and
+  temporarily unfocused, list and prefix-session step), config-reset legacy
+  state clearing with focused/unfocused active B plus a retained document,
+  active config-apply composition end and queued-drain `mode-switched`
+  settlement, mixed classic/modern
   parked-termination isolation, active pending interim cancellation at
   Deactivate, and the earlier focus/lifecycle cases.
 
