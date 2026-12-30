@@ -418,7 +418,7 @@ void CTextService::DisposeActiveDocument(bool configApply, bool keepCandidates) 
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyAbandonPending();
 #endif
-    if (delivery_)
+    if (delivery_ && !configApply)
         delivery_->CancelPendingCandidateDrain();
     if (cand_) {
         if (configApply)
@@ -426,6 +426,12 @@ void CTextService::DisposeActiveDocument(bool configApply, bool keepCandidates) 
         else
             cand_->SettlePendingUnknown();
         cand_->FinishConversion(lastCtx_);
+    }
+    if (delivery_ && configApply) {
+        /* The manual config-switch round outcome was settled above; cancel
+         * any queued interim candidate drain silently so it cannot later
+         * report a refused delivery or overwrite the rebuilt layer. */
+        delivery_->DropPendingCandidateDrain();
     }
     DetachComposition();
     if (lastCtx_)
@@ -469,7 +475,7 @@ void CTextService::ResetActiveForRebuild(bool configApply) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyAbandonPending();
 #endif
-    if (delivery_)
+    if (delivery_ && !configApply)
         delivery_->CancelPendingCandidateDrain();
     if (cand_) {
         if (configApply)
@@ -478,6 +484,8 @@ void CTextService::ResetActiveForRebuild(bool configApply) {
             cand_->SettlePendingUnknown();
         cand_->FinishConversion(lastCtx_);
     }
+    if (delivery_ && configApply)
+        delivery_->DropPendingCandidateDrain();
     DetachComposition();
     if (lastCtx_)
         InsertBufferedWord(lastCtx_); /* commits nothing when the word is empty */

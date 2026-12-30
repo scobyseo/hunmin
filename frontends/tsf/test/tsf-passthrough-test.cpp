@@ -428,6 +428,9 @@ TEST_F(PassthroughBoundaryTest, ActiveConfigApplyEndsLiveComposition) {
     Type("rk");
     ASSERT_NE(Snap().composition, nullptr);
     ASSERT_TRUE(ctx->compositionActive);
+    const std::wstring docBefore = ctx->doc;
+    const size_t insertionsBefore = ctx->insertions.size();
+    ASSERT_FALSE(docBefore.empty());
     const int endsBefore = ctx->compositionEnds;
 
     svc->ApplyConfigStore();
@@ -436,6 +439,9 @@ TEST_F(PassthroughBoundaryTest, ActiveConfigApplyEndsLiveComposition) {
     EXPECT_FALSE(ctx->compositionActive);
     EXPECT_EQ(Snap().composition, nullptr);
     EXPECT_TRUE(Snap().display.empty()) << "the rebuilt layer starts clean";
+    EXPECT_EQ(ctx->doc, docBefore) << "the buffered word stayed in the document once";
+    EXPECT_EQ(ctx->insertions.size(), insertionsBefore)
+        << "config apply did not duplicate an insertion";
 
     BOOL t = FALSE, d = FALSE;
     svc->OnTestKeyDown(ctx, 'R', 0, &t);
@@ -538,6 +544,105 @@ TEST_F(PassthroughBoundaryTest, ParkedTeardownKeepsActiveLegacyHanjaList) {
     svc->OnKeyDown(ctxB, (WPARAM)'2', 0, &d);
     EXPECT_EQ(ctxB->doc, utf8Of(bCandidate1.c_str()))
         << "B committed its own candidate after parked A was disposed";
+    tm->SetFocus(nullptr);
+    dmB->Release();
+    ctxB->Release();
+    Teardown();
+}
+
+/* FE23: when B is temporarily unfocused (its candidate flow already parked),
+ * disposing a parked A or terminating A's parked composition must keep B's
+ * legacy Hanja snapshot until the actual focus return, not consume it and
+ * cancel B's list on return. */
+TEST_F(PassthroughBoundaryTest, TemporarilyUnfocusedParkedTeardownKeepsActiveHanjaList) {
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    for (int mode = 0; mode < 2; ++mode) {
+        SCOPED_TRACE(mode ? "parked composition termination" : "parked document teardown");
+        Begin("dubeolsik");
+        ASSERT_EQ(tm->SetFocus(dm), S_OK);
+        Type("rk"); /* A native composition 가 */
+        ITfComposition *compA = Snap().composition;
+        ASSERT_NE(compA, nullptr);
+
+        tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+        tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+        ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+        svc->OnSetFocus(dmB, nullptr);
+        BOOL t = FALSE, d = FALSE;
+        svc->OnTestKeyDown(ctxB, 'T', 0, &t);
+        svc->OnKeyDown(ctxB, 'T', 0, &d);
+        svc->OnTestKeyDown(ctxB, 'K', 0, &t);
+        svc->OnKeyDown(ctxB, 'K', 0, &d);
+        ASSERT_EQ(Snap().display, utf8Of("사"));
+        svc->OnTestKeyDown(ctxB, VK_HANJA, 0, &t);
+        svc->OnKeyDown(ctxB, VK_HANJA, 0, &d);
+        ASSERT_TRUE(Snap().candActive);
+        const int bCount = Snap().candCount;
+        const std::string bCandidate1(hunmin_suggest_text(Snap().ctx, 1));
+        ASSERT_FALSE(bCandidate1.empty());
+
+        /* B's window loses focus: its candidate flow is parked while B stays
+         * the active document. A remains parked behind it. */
+        tm->SetFocus(nullptr);
+        svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), nullptr);
+        if (mode == 0) {
+            svc->OnUninitDocumentMgr(dm);
+        } else {
+            ctx->HostTerminateComposition();
+            svc->OnCompositionTerminated(tsfmock::MockContext::kCookie, compA);
+        }
+
+        /* B's focus returns: its list and session are still intact. */
+        ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+        svc->OnSetFocus(dmB, nullptr);
+        ASSERT_TRUE(Snap().candActive);
+        EXPECT_EQ(Snap().candCount, bCount);
+        EXPECT_EQ(std::string(hunmin_suggest_text(Snap().ctx, 1)), bCandidate1)
+            << "unfocused B's legacy list survives A's exchange";
+        svc->OnTestKeyDown(ctxB, (WPARAM)'2', 0, &t);
+        svc->OnKeyDown(ctxB, (WPARAM)'2', 0, &d);
+        EXPECT_EQ(ctxB->doc, utf8Of(bCandidate1.c_str()))
+            << "B still commits its preserved candidate after return";
+        tm->SetFocus(nullptr);
+        dmB->Release();
+        ctxB->Release();
+        Teardown();
+    }
+}
+
+/* FE23: the legacy prefix conversion session (g_session) is also preserved
+ * across a temporary focus loss plus parked A teardown; step after return uses
+ * the restored session buffer, not only the candidate list text. */
+TEST_F(PassthroughBoundaryTest, TemporarilyUnfocusedParkedTeardownKeepsActivePrefixSession) {
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin("dubeolsik");
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    Type("rk");
+    ITfComposition *compA = Snap().composition;
+    ASSERT_NE(compA, nullptr);
+
+    tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+    ASSERT_GT(hunmin_suggest_prefix(Snap().ctx, "대한민국의"), 0);
+    const int longest = hunmin_suggest_consumed(Snap().ctx, 1);
+    ASSERT_EQ(longest, (int)strlen("대한민국"));
+
+    tm->SetFocus(nullptr);
+    svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), nullptr);
+    svc->OnUninitDocumentMgr(dm);
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+
+    EXPECT_STREQ(hunmin_suggest_text(Snap().ctx, 0), "대한민국의");
+    EXPECT_EQ(hunmin_suggest_consumed(Snap().ctx, 1), longest);
+    ASSERT_GT(hunmin_suggest_step(Snap().ctx, -1), 0);
+    EXPECT_EQ(hunmin_suggest_consumed(Snap().ctx, 1), (int)strlen("대한"))
+        << "step uses B's restored prefix session";
+    ASSERT_GT(hunmin_suggest_step(Snap().ctx, 1), 0);
+    EXPECT_EQ(hunmin_suggest_consumed(Snap().ctx, 1), longest);
+
     tm->SetFocus(nullptr);
     dmB->Release();
     ctxB->Release();

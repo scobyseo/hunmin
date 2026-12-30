@@ -222,7 +222,9 @@ add_test(NAME tsf-test
 set_tests_properties(tsf-test PROPERTIES
   LABELS "tier-F1"
   SKIP_RETURN_CODE 77
-  TIMEOUT 120)
+  # The full record-ON run is ~110 s on the Windows host; leave headroom
+  # against the 120 s default so a busy runner does not flake.
+  TIMEOUT 180)
 
 # Stage the engine data beside both harness executables (issue #66): the
 # datadir entry exercises the "<module>\data" branch with the env cleared, so

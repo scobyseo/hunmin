@@ -926,7 +926,7 @@ public:
     void RestoreLegacyState() override {
         hunmin_ctx *ctx = backend_ ? backend_->EngineContext() : nullptr;
         if (!ctx) {
-            if (legacySuggest_) {
+            if (!parked_ && legacySuggest_) {
                 hunmin_suggest_state_free(legacySuggest_);
                 legacySuggest_ = nullptr;
             }
@@ -934,9 +934,14 @@ public:
         }
         if (legacySuggest_) {
             hunmin_suggest_state_restore(ctx, legacySuggest_);
-            hunmin_suggest_state_free(legacySuggest_);
-            legacySuggest_ = nullptr;
-        } else {
+            /* A temporary-focus park keeps its snapshot until the actual
+             * focus return (ResumeFromInactive unparks first); exchanges
+             * while still unfocused must not consume it. */
+            if (!parked_) {
+                hunmin_suggest_state_free(legacySuggest_);
+                legacySuggest_ = nullptr;
+            }
+        } else if (!parked_) {
             hunmin_suggest_cancel(ctx);
         }
     }

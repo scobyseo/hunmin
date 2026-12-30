@@ -1045,9 +1045,13 @@ TEST_F(LegacyTest, DeactivateCancelsActivePendingInterimWriteWithRetainedDoc) {
     BOOL eat = FALSE;
     svc->OnKeyDown(ctx, 'K', 0, &eat); /* queue kPendingWrite, do not flush */
     ASSERT_EQ(CtrlText(ctrl), std::wstring()) << "the pending write has not run yet";
+    const std::wstring expected = Snap().display;
+    ASSERT_FALSE(expected.empty());
 
     svc->Deactivate();
     const std::wstring committed = CtrlText(ctrl);
+    EXPECT_EQ(committed, expected)
+        << "Deactivate committed the composing word exactly once";
     svc->FlushPendingDocWrites();
     /* Deactivate commits the word once (InsertBufferedWord) and discards the
      * queued write; the retained-document restore must not replay it. */

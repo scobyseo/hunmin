@@ -1250,6 +1250,32 @@ TEST_F(SuggestionTest, AutoswitchBoundaryOutcomeAndToggleModeCoreOrdering) {
     Teardown();
 }
 
+/* FE23: ApplyConfigStore is a manual mode/config switch, so a queued selected
+ * interim candidate drain settles MODE_SWITCHED (preserving sd) and is dropped
+ * silently rather than refused as UNKNOWN before the settlement. */
+TEST_F(SuggestionTest, ApplyConfigStoreSettlesQueuedSelectedDrainModeSwitched) {
+    BeginSug("sin3-p2-basic", true);
+    TypeSug("k");
+    ASSERT_TRUE(Snap().suggestActive);
+    ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0)); /* queued selected-uncommitted */
+    const uint64_t refusedBefore = Snap().suggestRefusedDeliveries;
+
+    svc->ApplyConfigStore();
+    EXPECT_FALSE(Snap().suggestActive);
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore)
+        << "config apply must not report the queued drain as refused/UNKNOWN";
+#ifdef HUNMIN_SUGGESTION_RECORD
+    RingView r = ReadRing();
+    ASSERT_TRUE(r.ok);
+    const hunmin_suggestion_record *rec = LatestRank(r, 0);
+    ASSERT_NE(rec, nullptr);
+    EXPECT_STREQ("mode-switched", rec->oc);
+    EXPECT_TRUE(rec->has_sd) << "sd preserved across the config mode switch";
+#endif
+    Flush(); /* the dropped drain must not write after the config rebuild */
+    Teardown();
+}
+
 /* 10. FE23: temporary focus loss defers a queued interim candidate drain;
  * returning to the same editor completes it as the selected delivery (kept),
  * instead of cancelling it into UNKNOWN. */
