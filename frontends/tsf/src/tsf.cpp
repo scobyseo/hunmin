@@ -495,6 +495,8 @@ void CTextService::ResetActiveForRebuild(bool configApply) {
     }
     if (cand_)
         cand_->Close();
+    if (ctx_)
+        hunmin_suggest_cancel(ctx_); /* config reset clears stale legacy state */
     DetachSuggestionLayer();
     if (composition_ != nullptr) {
         composition_->Release();

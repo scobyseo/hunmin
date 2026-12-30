@@ -615,38 +615,89 @@ TEST_F(PassthroughBoundaryTest, TemporarilyUnfocusedParkedTeardownKeepsActiveHan
  * the restored session buffer, not only the candidate list text. */
 TEST_F(PassthroughBoundaryTest, TemporarilyUnfocusedParkedTeardownKeepsActivePrefixSession) {
     _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
-    Begin("dubeolsik");
-    ASSERT_EQ(tm->SetFocus(dm), S_OK);
-    Type("rk");
-    ITfComposition *compA = Snap().composition;
-    ASSERT_NE(compA, nullptr);
+    for (int mode = 0; mode < 2; ++mode) {
+        SCOPED_TRACE(mode ? "parked composition termination" : "parked document teardown");
+        Begin("dubeolsik");
+        ASSERT_EQ(tm->SetFocus(dm), S_OK);
+        Type("rk");
+        ITfComposition *compA = Snap().composition;
+        ASSERT_NE(compA, nullptr);
 
-    tsfmock::MockContext *ctxB = new tsfmock::MockContext();
-    tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
-    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
-    svc->OnSetFocus(dmB, nullptr);
-    ASSERT_GT(hunmin_suggest_prefix(Snap().ctx, "대한민국의"), 0);
-    const int longest = hunmin_suggest_consumed(Snap().ctx, 1);
-    ASSERT_EQ(longest, (int)strlen("대한민국"));
+        tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+        tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+        ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+        svc->OnSetFocus(dmB, nullptr);
+        ASSERT_GT(hunmin_suggest_prefix(Snap().ctx, "대한민국의"), 0);
+        const int longest = hunmin_suggest_consumed(Snap().ctx, 1);
+        ASSERT_EQ(longest, (int)strlen("대한민국"));
 
-    tm->SetFocus(nullptr);
-    svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), nullptr);
-    svc->OnUninitDocumentMgr(dm);
-    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
-    svc->OnSetFocus(dmB, nullptr);
+        tm->SetFocus(nullptr);
+        svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), nullptr);
+        if (mode == 0) {
+            svc->OnUninitDocumentMgr(dm);
+        } else {
+            ctx->HostTerminateComposition();
+            svc->OnCompositionTerminated(tsfmock::MockContext::kCookie, compA);
+        }
+        ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+        svc->OnSetFocus(dmB, nullptr);
 
-    EXPECT_STREQ(hunmin_suggest_text(Snap().ctx, 0), "대한민국의");
-    EXPECT_EQ(hunmin_suggest_consumed(Snap().ctx, 1), longest);
-    ASSERT_GT(hunmin_suggest_step(Snap().ctx, -1), 0);
-    EXPECT_EQ(hunmin_suggest_consumed(Snap().ctx, 1), (int)strlen("대한"))
-        << "step uses B's restored prefix session";
-    ASSERT_GT(hunmin_suggest_step(Snap().ctx, 1), 0);
-    EXPECT_EQ(hunmin_suggest_consumed(Snap().ctx, 1), longest);
+        EXPECT_STREQ(hunmin_suggest_text(Snap().ctx, 0), "대한민국의");
+        EXPECT_EQ(hunmin_suggest_consumed(Snap().ctx, 1), longest);
+        ASSERT_GT(hunmin_suggest_step(Snap().ctx, -1), 0);
+        EXPECT_EQ(hunmin_suggest_consumed(Snap().ctx, 1), (int)strlen("대한"))
+            << "step uses B's restored prefix session";
+        ASSERT_GT(hunmin_suggest_step(Snap().ctx, 1), 0);
+        EXPECT_EQ(hunmin_suggest_consumed(Snap().ctx, 1), longest);
 
-    tm->SetFocus(nullptr);
-    dmB->Release();
-    ctxB->Release();
-    Teardown();
+        tm->SetFocus(nullptr);
+        dmB->Release();
+        ctxB->Release();
+        Teardown();
+    }
+}
+
+/* FE23: config reset is an explicit teardown boundary. It must clear legacy
+ * process-global list/session state even when the active flow is temporarily
+ * unfocused and a retained document is disposed afterwards, so returning to
+ * focus cannot restore the pre-reset prefix/list. */
+TEST_F(PassthroughBoundaryTest, ApplyConfigResetDiscardsLegacyStateWithRetainedDocument) {
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    for (int unfocused = 0; unfocused < 2; ++unfocused) {
+        SCOPED_TRACE(unfocused ? "active unfocused" : "active focused");
+        Begin("dubeolsik");
+        ASSERT_EQ(tm->SetFocus(dm), S_OK);
+        Type("rk"); /* A parked composition */
+
+        tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+        tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+        ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+        svc->OnSetFocus(dmB, nullptr);
+        ASSERT_GT(hunmin_suggest_prefix(Snap().ctx, "대한민국의"), 0);
+        ASSERT_EQ(hunmin_suggest_consumed(Snap().ctx, 1), (int)strlen("대한민국"));
+
+        if (unfocused) {
+            tm->SetFocus(nullptr);
+            svc->OnSetFocus(static_cast<ITfDocumentMgr *>(nullptr), nullptr);
+        }
+        svc->ApplyConfigStore();
+        if (unfocused) {
+            ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+            svc->OnSetFocus(dmB, nullptr);
+        }
+
+        EXPECT_EQ(hunmin_suggest_consumed(Snap().ctx, 1), 0)
+            << "config reset discarded the legacy prefix session";
+        EXPECT_EQ(std::string(hunmin_suggest_text(Snap().ctx, 0)), "")
+            << "config reset cleared the legacy list";
+        EXPECT_EQ(hunmin_suggest_step(Snap().ctx, -1), 0)
+            << "no stale prefix session survives config reset";
+
+        tm->SetFocus(nullptr);
+        dmB->Release();
+        ctxB->Release();
+        Teardown();
+    }
 }
 
 /* Issue #420 (tier F1): the recorded run was keys arriving for a document

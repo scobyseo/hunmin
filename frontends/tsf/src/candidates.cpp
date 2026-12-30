@@ -252,6 +252,10 @@ public:
         }
         if (conv_ && convCtx_ == backend_->EngineContext())
             hunmin_conversion_cancel(conv_);
+        /* Closing the legacy Hanja flow also ends any process-global legacy
+         * list/prefix session, even when no conversion object was allocated. */
+        if (backend_ && backend_->EngineContext())
+            hunmin_suggest_cancel(backend_->EngineContext());
         backend_->SetConversionDisplay("");
         candActive_ = false;
         candCount_ = 0;
@@ -941,7 +945,10 @@ public:
                 hunmin_suggest_state_free(legacySuggest_);
                 legacySuggest_ = nullptr;
             }
-        } else if (!parked_) {
+        } else {
+            /* No snapshot means the flow has no saved legacy state (closed,
+             * failed save or explicitly reset): clear any stale process-global
+             * list/session rather than inheriting another document's. */
             hunmin_suggest_cancel(ctx);
         }
     }
