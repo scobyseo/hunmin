@@ -50,10 +50,17 @@ the SPEC carries only current-state text.
 
 - `CTextService` retains per-document composing state in `DocState` keyed by
   `ITfDocumentMgr`: layer/preedit, candidate flow, composition/context/text,
-  conversion display, fused-copy note, host-insert note, `hangulMode`, and
-  `DeliveryState`. A different document gets fresh isolated state; returning
-  restores the parked state. The retained map is bounded to
-  `kMaxRetainedDocs = 8` (oldest evicted).
+  conversion display, fused-copy note, host-insert note, `hangulMode`, the
+  document's `legacyMode`/host-class classification, and `DeliveryState`. A
+  different document gets fresh isolated state; returning restores the parked
+  state. The retained map is bounded to `kMaxRetainedDocs = 8` (oldest evicted).
+- Legacy mode and delivery are per document: `RefreshHostClass()` records whether
+  the active document's focused control is an EDIT-family window while that
+  document is active; `DocState` saves it with `legacyMode`, and
+  `ExchangeActiveDoc`/`LoadDocState` swap the delivery pointer and saved
+  `DeliveryState` with the document. A fresh document starts native (unless
+  `HUNMIN_TSF_INTERIM` forces interim) or inherits an already-detected classic
+  mode only when its own focused control is EDIT-family.
 - Temporary focus loss is detected before mutating state: null focused
   document, or the same context with key focus false, parks candidate
   presentation and pending mixed publication without discarding work.
@@ -67,16 +74,25 @@ the SPEC carries only current-state text.
 - Unfocused keys pass through before any state change in both key phases
   (`OnTestKeyDownImpl`/`OnKeyDownImpl` check `HasEditContextFocus` before
   candidate undo, `FlushPendingDocWrites`, scrolling or engine feed), preserving
-  the 2026-12-19 pass-through behavior.
+  unfocused pass-through.
 - `OnCompositionTerminated` routes by `pComposition`: a terminated parked
-  composition switches to that document via `ExchangeActiveDoc`, runs the
-  normal termination there, then re-parks it, so it cannot corrupt the active
-  document or leave the parked one dead. An unknown composition is ignored.
+  composition switches to that document via `ExchangeActiveDoc` (including its
+  own host class, legacy mode/delivery and delivery state), runs the normal
+  termination there, then re-parks it, so it cannot corrupt the active
+  document, flip its native/interim mode, or leave the parked one dead. An
+  unknown composition is ignored.
 - Full teardown: active `OnUninitDocumentMgr` disposes matching active/parked
-  state; parked `DocState` destruction ends host composition, settles pending
-  FE25 rounds as `UNKNOWN` preserving `sd`; `DisposeRetainedDocs` runs on
-  `OnUninitDocumentMgr`/destruction, `Deactivate` and config apply. `Deactivate`
-  and config apply also dispose retained state.
+  state; `DisposeActiveDocument`/`DisposeDocState` end host compositions, settle
+  pending FE25 rounds as `UNKNOWN` preserving `sd`, discard pending interim
+  state and clear delivery state; `DisposeRetainedDocs` runs on
+  `OnUninitDocumentMgr`/destruction, `Deactivate` and config apply.
+  `ApplyConfigStore` calls `ResetActiveForRebuild(true)` to end the active
+  composition, flush its word, settle pending rounds as `mode-switched` and
+  clear active delivery before disposing retained states and rebuilding the
+  layer. `Deactivate` disposes the active document first (unadvising the sinks),
+  then retained documents, before shutting down the shared suggestion session;
+  a retained-document disposal does not resume pending active delivery when no
+  active document remains.
 - Returning through a different top context of the same document reconciles
   `lastCtx_` (`ReconcileRestoredContext`): pending work for the old context is
   discarded, the word is captured, and the parked state adopts the new context.
@@ -85,9 +101,17 @@ the SPEC carries only current-state text.
 - Legacy Hanja candidate list/session isolation uses the shared
   `hunmin_suggest_state_save/restore/free` API (see below) for parked
   documents, because `candidate_tables.c` keeps the legacy list/session in one
-  process-wide `g_list`/`g_session`.
+  process-wide `g_list`/`g_session`. `HunminCandidates::SaveLegacyState`/
+  `RestoreLegacyState` also swap that state with the active flow inside
+  `ExchangeActiveDoc`, so disposing parked A restores A's own (possibly empty)
+  legacy state for its teardown and then restores active B's list/session
+  unchanged.
 - Tests: `tsf-passthrough-test.cpp`, `tsf-suggestion-test.cpp`,
-  `tsf-legacy-test.cpp` (tier-F1 default and `HUNMIN_SUGGESTION_RECORD=ON`).
+  `tsf-legacy-test.cpp` (tier-F1 default and `HUNMIN_SUGGESTION_RECORD=ON`),
+  including parked Hanja-list teardown isolation, active config-apply
+  composition end, mixed classic/modern parked-termination isolation, active
+  pending interim cancellation at Deactivate, and the earlier focus/lifecycle
+  cases.
 
 ### Shared legacy candidate state API
 
@@ -170,15 +194,15 @@ duplicating the table logic in adapters.
 
 Measured on this Windows host:
 
-- MinGW build and `ctest --test-dir build-mingw -j16 -LE slow -E '^engine-android-e2e$'`:
-  see the final report for the run after the review fixes; skips are environment
-  or data dependent as reported.
-- TSF tier-F1 `tsf-test` in the default and `HUNMIN_SUGGESTION_RECORD=ON` builds:
-  see final report.
+- MinGW `ctest --test-dir build-mingw -j16 -LE slow -E '^engine-android-e2e$'`:
+  134/134 passed, 5 skipped (`candidate-public-reproduction`, `keymap-fixture`,
+  `align-16k`, `builds-fcitx5-addon`, `modes-corpus-selfcheck`).
+- TSF tier-F1: default 26/26 passed; `HUNMIN_SUGGESTION_RECORD=ON` 26/26 passed.
 - Android tier E1 via `tools/android-unit.sh` with an absolute `HUNMIN_BUILD_DIR`:
-  see final report.
-- `docs-lint`, `req-map`, `git diff --check` (and `golden-integrity`, no golden
-  files changed): see final report.
+  389/389 passed.
+- `docs-lint`: 0 errors, 8 pre-existing glossary warnings; `req-map-check`: all
+  116 rows resolve; `golden-checksums --check`: 11 ref golden files match;
+  `git diff --check`: clean.
 
 Not run on this Windows host (no Linux fcitx5/ibus libraries; native suites are
 Linux-only):

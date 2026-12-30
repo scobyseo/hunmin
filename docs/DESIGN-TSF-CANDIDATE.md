@@ -209,9 +209,15 @@ that clears layer state:
   `preStart_`/`preLen_` and `interimHwnd_`, with a queued candidate drain reporting
   `OnCandidateDrainResult(false, seq)` once/UNKNOWN preserving `sd`). A same-document view switch
   keeps the document's layer/ring/fused-copy note and cancels the old control's pending operations
-  as before. The per-document snapshot also carries the candidate object's parked mixed state:
-  `Candidates::ParkForInactive` hides windows and invalidates pending mixed work without settling
-  or clearing the candidate view/round, and `ResumeFromInactive` re-enables it on return.
+  as before. `ApplyConfigStore` ends an active composition and clears active delivery state before
+  rebuilding the layer; `Deactivate` disposes active then retained state, cancelling pending
+  delivery and clearing it before shutting down the shared suggestion session. The per-document snapshot also
+  carries the candidate object's parked mixed state: `Candidates::ParkForInactive` hides windows
+  and parks pending mixed work without settling, invalidating or clearing the candidate
+  view/round, and `ResumeFromInactive` re-enables it on return. `DocState` also carries the
+  document's legacy/host-class mode and delivery state (swapped with the active flow in
+  `ExchangeActiveDoc`); `HunminCandidates::SaveLegacyState`/`RestoreLegacyState` swap the shared
+  legacy Hanja list/session so parked teardown cannot clear the active document's list.
 - **`word_cap` half-flush:** `process_key` returns the flushed half as `out.commit`; the layer
   records it in `client_prefix` and clears the context ring. TSF delivers it, refreshes after
   delivery settles; `choose` replaces only the remaining held span; if nothing is held refresh
@@ -332,8 +338,10 @@ per-document `DocState` instead of settling, while the same-document branch keep
 - `CTextService::OnSetFocus(BOOL fFocus)` (`tsf.cpp`): keystroke focus loss/return only toggles
   `keyFocus_` (return calls `ResumePending`); it does not discard the same editor's layer,
   snapshot history, composition, candidate flow or notes.
-- `CTextService::OnUninitDocumentMgr` disposes a retained `DocState` for a destroyed document;
-  `ApplyConfigStore` and `Deactivate` dispose retained states as explicit teardown boundaries.
+- `CTextService::OnUninitDocumentMgr` disposes an active or retained `DocState` for a destroyed
+  document; `ApplyConfigStore` ends active composition/pending delivery and disposes retained
+  states as explicit teardown boundaries; `Deactivate` disposes active then retained state and
+  cancels pending delivery before the shared suggestion session shuts down.
 - `CTextService::OnDeliveryFocusLost` (`keydispatch.cpp`) handles a focus move detected by the
   posted-delivery guard without an `OnSetFocus` callback by switching to the focused document
   (parking the old one); only with no focused context does it fall back to `DiscardInFlightWord`.
@@ -511,12 +519,13 @@ round whenever the composing word changes or the suggestion hides, even if no ne
   key.
 - **temporary focus loss:** keep the pending round and candidate flow with the document's
   `DocState`; a queued interim candidate drain is parked and completes (`kept`) on return, and no
-  settlement/write occurs while unfocused. **Deactivate/different-document teardown, abandoned
-  word and session end:** explicitly settle each pending seq `HUNMIN_SUGGESTION_OUTCOME_UNKNOWN`
-  (dt now, `sd` preserved if selected, no `fh`) via `hunmin_suggestion_settle`; do not rely on
+  settlement/write occurs while unfocused. **Deactivate, abandoned word and session end:**
+  explicitly settle each pending seq `HUNMIN_SUGGESTION_OUTCOME_UNKNOWN` (dt now, `sd` preserved
+  if selected, no `fh`) via `hunmin_suggestion_settle`; do not rely on
   `round_boundary(NULL)`/`session_end` for selected pending. A different-document switch parks
   the old document's pending round with that document (it does not settle it); returning may
-  complete it, and `Deactivate`/session end cancels and settles the active/parked state.
+  complete it, and `Deactivate` disposes the active and parked state (settling UNKNOWN), and
+  session end cancels that remaining state.
 
 - **secure field:** the hook settles pending `UNKNOWN` preserving `sd`, then suppresses; TSF hides
   presentation without re-settling; no suggestion is written while secure.
@@ -637,8 +646,8 @@ the existing secure-field test. Cases:
    document parks the old `DocState` (layer, snapshots, candidate flow/round, notes) and gives the
    new document fresh state, and a test asserts **an old-word context score has no effect on the next
    suggestion in the new document** and that returning restores/continues the old work; temporary
-   focus loss preserves the same document and keeps its pending drain; Deactivate/different-document
-   teardown settles explicit unknown; Deactivate→Activate restarts the process session
+   focus loss preserves the same document and keeps its pending drain; Deactivate disposes active and parked
+   pending state as explicit unknown; Deactivate→Activate restarts the process session
    (`hunmin_suggestion_frontend_start`) and later keys record again; secure field typing creates no key/ring/record and
    secure entry settles pending unknown preserving sd.
 7. FE5 syllable commit, TSF interim and `word_cap`: final-word capture before boundary clear,

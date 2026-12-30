@@ -870,14 +870,17 @@ Current FE23 mechanism across the frontends (implementation record:
   (`HunminAdapter.parkMixedWork`) and retired/evicted sessions are closed once.
 - **TSF** parks a `DocState` per document manager (`CTextService` in `tsf.cpp`):
   layer, candidate flow, composition/context/text, conversion display, host
-  notes, hangul mode and `DeliveryState` (`Delivery::SaveState`). Unfocused keys
-  pass through before any state mutation; temporary focus loss parks candidate
-  presentation/mixed publication without discarding work; a different document
-  gets fresh isolated state and return restores the parked state. Captured Hanja
-  suggest list/session state (`hunmin_suggest_state_*`) keeps the shared legacy
-  candidate list per document; `OnUninitDocumentMgr`, config apply and Deactivate
-  dispose active/parked state, end compositions and settle pending FE25 rounds, and
-  the retained map is bounded to eight documents.
+  notes, hangul mode, per-document legacy/host-class and delivery mode, and
+  `DeliveryState` (`Delivery::SaveState`). Unfocused keys pass through before any
+  state mutation; temporary focus loss parks candidate presentation/mixed
+  publication without discarding work; a different document gets fresh isolated
+  state and return restores the parked state. Captured Hanja suggest
+  list/session state (`hunmin_suggest_state_*`) is saved, restored and swapped
+  with the active flow so parked-document teardown cannot clear the active
+  document's list; `OnUninitDocumentMgr`, config apply and Deactivate dispose
+  active/parked state, end active/parked compositions, cancel pending interim
+  delivery and settle pending FE25 rounds, and the retained map is bounded to
+  eight documents.
 - **fcitx5** keeps one `HunminState` per InputContext: `focusSuspend` clears only
   the published preedit/candidate/aux presentation (with `clientPreedit` marked
   `DontCommit` so core does not commit it on focus-out) and `focusResume`
