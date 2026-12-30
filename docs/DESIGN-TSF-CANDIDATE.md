@@ -204,20 +204,22 @@ that clears layer state:
   `DocState`/`Delivery::SaveState`) under its `ITfDocumentMgr`; a new document gets fresh isolated
   state, and returning loads the parked `DocState` and republishes it. Explicit teardown
   (`Deactivate`, secure bypass, config apply, `OnUninitDocumentMgr`) still discards/settles as
-  before; `DiscardInFlightWord`'s `Delivery::DiscardPendingState` remains the explicit cleanup path
-  (pending timers, `pendingReplacement_`, `pendingDeadCopy_`, candidate drain fields, span
-  `preStart_`/`preLen_` and `interimHwnd_`, with a queued candidate drain reporting
-  `OnCandidateDrainResult(false, seq)` once/UNKNOWN preserving `sd`). A same-document view switch
-  keeps the document's layer/ring/fused-copy note and cancels the old control's pending operations
-  as before. `ApplyConfigStore` ends an active composition and clears active delivery state before
-  rebuilding the layer; `Deactivate` disposes active then retained state, cancelling pending
-  delivery and clearing it before shutting down the shared suggestion session. The per-document snapshot also
-  carries the candidate object's parked mixed state: `Candidates::ParkForInactive` hides windows
-  and parks pending mixed work without settling, invalidating or clearing the candidate
-  view/round, and `ResumeFromInactive` re-enables it on return. `DocState` also carries the
-  document's legacy/host-class mode and delivery state (swapped with the active flow in
-  `ExchangeActiveDoc`); `HunminCandidates::SaveLegacyState`/`RestoreLegacyState` swap the shared
-  legacy Hanja list/session so parked teardown cannot clear the active document's list.
+  before. `ApplyConfigStore` settles pending rounds as `mode-switched` **before** silently dropping
+  any queued interim candidate drain (`DropPendingCandidateDrain`), ends the active composition and
+  clears active delivery state before rebuilding the layer. `Deactivate` cancels/drops pending
+  delivery and rejects a queued candidate drain as `UNKNOWN` preserving `sd` before shutting down
+  the shared suggestion session; `DiscardInFlightWord`'s `Delivery::DiscardPendingState` remains
+  the explicit cleanup path (pending timers, `pendingReplacement_`, `pendingDeadCopy_`, candidate
+  drain fields, span `preStart_`/`preLen_` and `interimHwnd_`). A same-document view switch keeps
+  the document's layer/ring/fused-copy note and cancels the old control's pending operations as
+  before. The per-document snapshot also carries the candidate object's parked mixed state:
+  `Candidates::ParkForInactive` hides windows and parks pending mixed work without settling,
+  invalidating or clearing the candidate view/round, and `ResumeFromInactive` re-enables it on
+  return. `DocState` also carries the document's legacy/host-class mode and delivery state
+  (swapped with the active flow in `ExchangeActiveDoc`); `HunminCandidates::SaveLegacyState`/
+  `RestoreLegacyState` swap the shared legacy Hanja list/session so parked teardown cannot clear
+  the active document's list, and a temporarily unfocused candidate flow keeps its snapshot across
+  exchanges until `ResumeFromInactive` actually unparks on focus return.
 - **`word_cap` half-flush:** `process_key` returns the flushed half as `out.commit`; the layer
   records it in `client_prefix` and clears the context ring. TSF delivers it, refreshes after
   delivery settles; `choose` replaces only the remaining held span; if nothing is held refresh
@@ -352,8 +354,9 @@ per-document `DocState` instead of settling, while the same-document branch keep
   (`UNKNOWN`) **before** `hunmin_suggestion_frontend_shutdown()`.
 - `ApplyConfigStore`/`ToggleModeCore`/`OnCompositionTerminated` (including a host-driven mid-word
   termination): close/settle before the boundary or recovery. A manual mode switch before a clear
-  boundary outcome uses explicit `MODE_SWITCHED` (5.3); if a boundary word outcome is observed,
-  settle `dismissed`/`retyped` first.
+  boundary outcome settles pending rounds explicitly `MODE_SWITCHED` (5.3), then drops any queued
+  interim candidate drain silently; if a boundary word outcome is observed, settle
+  `dismissed`/`retyped` first.
 - On stale `candidate_choose` (`0`), change nothing, log a numeric stale counter, and reclassify or
   refresh through the normal path.
 

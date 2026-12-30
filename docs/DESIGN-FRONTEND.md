@@ -877,10 +877,11 @@ Current FE23 mechanism across the frontends (implementation record:
   state and return restores the parked state. Captured Hanja suggest
   list/session state (`hunmin_suggest_state_*`) is saved, restored and swapped
   with the active flow so parked-document teardown cannot clear the active
-  document's list; `OnUninitDocumentMgr`, config apply and Deactivate dispose
+  document's list (a temporarily unfocused parked flow keeps its snapshot until
+  focus return); `OnUninitDocumentMgr`, config apply and Deactivate dispose
   active/parked state, end active/parked compositions, cancel pending interim
-  delivery and settle pending FE25 rounds, and the retained map is bounded to
-  eight documents.
+  delivery and settle pending FE25 rounds (`mode-switched` on config apply,
+  `UNKNOWN` on Deactivate), and the retained map is bounded to eight documents.
 - **fcitx5** keeps one `HunminState` per InputContext: `focusSuspend` clears only
   the published preedit/candidate/aux presentation (with `clientPreedit` marked
   `DontCommit` so core does not commit it on focus-out) and `focusResume`

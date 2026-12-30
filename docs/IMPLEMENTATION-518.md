@@ -86,10 +86,10 @@ the SPEC carries only current-state text.
   pending FE25 rounds as `UNKNOWN` preserving `sd`, discard pending interim
   state and clear delivery state; `DisposeRetainedDocs` runs on
   `OnUninitDocumentMgr`/destruction, `Deactivate` and config apply.
-  `ApplyConfigStore` calls `ResetActiveForRebuild(true)` to end the active
-  composition, flush its word, settle pending rounds as `mode-switched` and
-  clear active delivery before disposing retained states and rebuilding the
-  layer. `Deactivate` disposes the active document first (unadvising the sinks),
+  `ApplyConfigStore` calls `ResetActiveForRebuild(true)` to settle pending
+  rounds as `mode-switched` before dropping any queued interim candidate drain
+  silently, end the active composition, flush its word and clear active
+  delivery before disposing retained states and rebuilding the layer. `Deactivate` disposes the active document first (unadvising the sinks),
   then retained documents, before shutting down the shared suggestion session;
   a retained-document disposal does not resume pending active delivery when no
   active document remains.
@@ -108,10 +108,11 @@ the SPEC carries only current-state text.
   unchanged.
 - Tests: `tsf-passthrough-test.cpp`, `tsf-suggestion-test.cpp`,
   `tsf-legacy-test.cpp` (tier-F1 default and `HUNMIN_SUGGESTION_RECORD=ON`),
-  including parked Hanja-list teardown isolation, active config-apply
-  composition end, mixed classic/modern parked-termination isolation, active
-  pending interim cancellation at Deactivate, and the earlier focus/lifecycle
-  cases.
+  including parked Hanja-list teardown isolation (focused and temporarily
+  unfocused, list and prefix-session step), active config-apply composition end
+  and queued-drain `mode-switched` settlement, mixed classic/modern
+  parked-termination isolation, active pending interim cancellation at
+  Deactivate, and the earlier focus/lifecycle cases.
 
 ### Shared legacy candidate state API
 
