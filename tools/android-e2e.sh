@@ -2021,11 +2021,13 @@ sleep 1
 dump_ui /sdcard/kpcandback.xml "$PKG" 'org.hunmin.ime:id/candidate:' >/dev/null \
   || fail "#463: returning to TEXT did not redraw the cached candidate chip"
 # tap the chip: the accepted candidate text lands in the editor; never auto-applied
+# FE24 2026-12-27 (#514): choosing a candidate delivers the word plus one ASCII space.
 tap_resource_id "$CAND_RID" >/dev/null || fail "#463: cannot tap candidate $CAND_RID"
 sleep 1
 CAND_AFTER="$(field_text)"
-[ "$CAND_AFTER" = "$CAND_WORD" ] \
-  || fail "#463: tapped candidate expected '$CAND_WORD', editor reads '$CAND_AFTER'"
+CAND_EXPECTED="$CAND_WORD "
+[ "$CAND_AFTER" = "$CAND_EXPECTED" ] \
+  || fail "#463: tapped candidate expected '$CAND_EXPECTED', editor reads '$CAND_AFTER'"
 # second chip for the rotation round: focus resets the editor, type r,k again
 restore_surface || fail "#463: cannot restore for the rotation candidate round"
 dump_candidate_chip || fail "#463: no candidate chip before rotation"
