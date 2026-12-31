@@ -1713,6 +1713,17 @@ run_candidate_case() { # $1=layout $2=keys $3=expectation text or empty
         fi
         kill -TERM "$hpid" 2>/dev/null
         wait "$hpid" 2>/dev/null
+        # FE23 (#518): ibus-daemon keeps the engine process alive when this
+        # case's GTK harness dies, so focus_out parks the composing word and
+        # the next case's focus_in republishes it into a fresh client
+        # (measured: kfs{F9} then kfs{F9}{Return} produced TEXT:간간). Stop
+        # the engine so the next case starts with a clean one; the engine
+        # readiness gate at the top of this function waits for the spawn.
+        for ep in $(ps -o pid= -o args= --ppid "$FCITX_PID" 2>/dev/null |
+            grep -F "$IBUS_ENGINE" | awk '{print $1}'); do
+            kill -TERM "$ep" 2>/dev/null || true
+        done
+        sleep 0.3
         # GTK client: the buffer is the observable; fold the handwritten
         # expectation into the same shape (fold_stream_to_text).
         actual=$(grep -E '^TEXT:' "$STAGE/commits.log" | tail -1 || true)
