@@ -137,6 +137,15 @@ static int capture_sink(void *user, const hunmin_suggestion_record *recs, int n)
     return 0;
 }
 
+static int capture_sink_v2(void *user, const hunmin_suggestion_record_v2 *recs,
+                           int n) {
+    capture *c = (capture *)user;
+    c->calls++;
+    c->records += n;
+    for (int i = 0; i < n && i < 8; i++) c->last[i] = recs[i].v1;
+    return 0;
+}
+
 static int reject_second_sink(void *user, const hunmin_suggestion_record *recs,
                               int n) {
     capture *c = (capture *)user;
@@ -1121,8 +1130,9 @@ static void test_owner_scoped_rounds(void) {
 
     capture cap;
     memset(&cap, 0, sizeof cap);
-    hunmin_suggestion_engine_sink sink = {&cap, capture_sink};
-    CHECK(hunmin_suggestion_ingest(s, &sink) == 0 && cap.calls == 2 &&
+    hunmin_suggestion_engine_sink_v2 sink = {&cap, capture_sink, capture_sink_v2,
+                                             NULL, NULL, NULL};
+    CHECK(hunmin_suggestion_ingest_v2(s, &sink) == 0 && cap.calls == 2 &&
               cap.records == 2,
           "both owner rounds ingested separately: %d/%d", cap.calls, cap.records);
     hunmin_suggestion_session_free(s);
