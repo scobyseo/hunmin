@@ -1242,13 +1242,34 @@ If a pending record has no in-memory `suggestion_us` (legacy-path write or recov
 fallback is `suggestion_us = stored_t*1000` (1 ms precision, deterministic, no clock
 call); a timestamp earlier than `suggestion_us` clamps `dt`/`sd` to 0.
 
+**2027-01-01 FE25 amendment — owner-scoped pending rounds (implementation; no
+schema/field/ring/version change).** An open round has one owner and one round token
+(`sid`). The C writer keeps a bounded table (8 owners, up to 8 seqs each) of pending
+rounds keyed by owner; `hunmin_suggestion_write_at_v2_owner`,
+`hunmin_suggestion_write_round_at_v2_owner`,
+`hunmin_suggestion_round_boundary_at_v2_owner` and
+`hunmin_suggestion_round_boundary_v2_owner` act only on the named owner/round. The
+legacy owner-less C calls (`write_at`/`write_at_v2`/`write_round_at_v2`/`round_boundary`)
+remain single-owner wrappers using owner 0. The implicit new-round boundary above is
+per-owner: another owner's pending round is never settled or merged; the owner's
+previous round settles `unknown` preserving `sd` before its new round writes. Selection
+settles only the other members of that same round as `not-chosen`. A new owner when the
+table is full evicts the oldest owner's round as `unknown`; session end, secure entry
+and disable still settle every pending round `unknown` preserving `sd`. On Kotlin,
+`write(input, suggestionUs, wallMs, owner = 0uL)` and
+`roundBoundary(finalWord, eventUs, sid = null)` add the same scoping (null `sid` keeps the
+legacy owner-0 wrapper); `select` settles only same-round members; the command queue
+writes with `owner = handle.sid`, passes `handle.sid` to `roundBoundary`/`tap`, and
+`finishInput` settles the most recently opened owner round only (another service hook
+is required to name a parked editor's round explicitly).
+
 Kotlin (`frontends/android/app/src/suggestionRecord/java/org/hunmin/ime/SuggestionRecordWriter.kt`):
 ```kotlin
 data class WriteResult(val seq: ULong, val ok: Boolean, val status: Int = 0,
                        val epoch: ULong = 0uL)
-fun write(input: SuggestionInput, suggestionUs: ULong, wallMs: ULong): WriteResult
+fun write(input: SuggestionInput, suggestionUs: ULong, wallMs: ULong, owner: ULong = 0uL): WriteResult
 fun select(seq: ULong, sdMs: ULong?, eventUs: ULong): Int
-fun roundBoundary(finalWord: String?, eventUs: ULong): Int
+fun roundBoundary(finalWord: String?, eventUs: ULong, sid: ULong? = null): Int
 fun setSecureField(value: Boolean, eventUs: ULong)
 fun setEnabled(value: Boolean, eventUs: ULong)
 fun shutdown(eventUs: ULong)

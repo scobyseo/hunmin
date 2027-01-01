@@ -54,6 +54,14 @@ static void TriggerSuggestionIngest() {}
 static const int kMaxCandidatePageSize = 10;
 static const int kMaxShownSuggestions = 8;
 
+/* FE25 2027-01-01 amendment: each candidate state is its own round owner. */
+static uint64_t NextRecordOwner() {
+    static std::atomic<uint64_t> counter{0};
+    uint64_t v = ++counter;
+    if (v == 0) v = ++counter;
+    return v;
+}
+
 /* The vk set the Hanja candidate window consumes while it is open. */
 static bool hunmin_tsf_candkey_eats_test(unsigned long vk) {
     return vk == VK_RETURN || vk == VK_ESCAPE || vk == VK_PRIOR || vk == VK_NEXT || (vk >= VK_LEFT && vk <= VK_DOWN) || (vk >= '0' && vk <= '9');
@@ -129,9 +137,17 @@ static LRESULT CALLBACK HunminMixedWndProc(HWND hwnd, UINT msg, WPARAM wParam, L
 
 class HunminCandidates : public Candidates {
 public:
-    explicit HunminCandidates(CandBackend &backend) : backend_(&backend) {}
+    explicit HunminCandidates(CandBackend &backend)
+        : backend_(&backend), recordOwner_(NextRecordOwner()) {}
     ~HunminCandidates() override {
         StopMixed();
+        if (pendingRound_) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+            if (hunmin_suggestion_frontend_session())
+                SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
+#endif
+            ClearPendingRecordState();
+        }
         if (legacySuggest_) {
             hunmin_suggest_state_free(legacySuggest_);
             legacySuggest_ = nullptr;
@@ -144,6 +160,7 @@ public:
     }
 
     bool parked_ = false; /* FE23: this document is parked while another is active */
+    uint64_t recordOwner_ = 0; /* FE25 owner-scoped pending round identity */
     hunmin_suggest_state *legacySuggest_ = nullptr;
 
     /* --- Hanja flow state (existing; Hanja only) --- */
@@ -518,7 +535,7 @@ public:
                 /* FE24 2026-12-27 (#514): out.commit's delivery space is not
                  * FE25 text. Settle the selected round kept with no final-word
                  * classification, as Android's tap and the common frontends do. */
-                (void)hunmin_suggestion_session_round_boundary_at_v2(session, NULL, endUs);
+                (void)hunmin_suggestion_round_boundary_at_v2_owner(session, recordOwner_, suggestOid_, NULL, endUs);
             }
             /* Settlement precedes the mode switch; the value comes from the
              * local drain, never another engine read. */
@@ -569,7 +586,7 @@ public:
                 /* Queued interim acceptance settles kept only NOW at its drain
                  * boundary. */
                 const uint64_t endUs = hunmin_session_now_us(nullptr);
-                (void)hunmin_suggestion_session_round_boundary_at_v2(session, NULL, endUs);
+                (void)hunmin_suggestion_round_boundary_at_v2_owner(session, recordOwner_, suggestOid_, NULL, endUs);
             }
             ApplyLocalPendingJudgement(nullptr, localLang);
         } else {
@@ -881,7 +898,8 @@ public:
                 in2.cv = HUNMIN_CANDIDATE_CONFIDENCE_FORMULA;
                 in2.mc = "none";
                 hunmin_suggestion_write_result wr{};
-                const int rc = hunmin_suggestion_write_at_v2(session, &in2, suggestionUs, wallMs, &wr);
+                const int rc = hunmin_suggestion_write_at_v2_owner(
+                    session, recordOwner_, &in2, suggestionUs, wallMs, &wr);
                 if (rc == 0 && wr.rc == 0 && wr.seq > 0) {
                     pendingSeqs_[row] = wr.seq;
                     wroteAny = true;
@@ -1446,9 +1464,9 @@ private:
                 } else {
                     hunmin_suggestion_round_handle h;
                     memset(&h, 0, sizeof h);
-                    if (hunmin_suggestion_write_round_at_v2(
-                            session, inputs.data(), shown, suggestionUs,
-                            handleWallMs, &h) != 0 || h.nseq < 1) {
+                    if (hunmin_suggestion_write_round_at_v2_owner(
+                            session, recordOwner_, inputs.data(), shown,
+                            suggestionUs, handleWallMs, &h) != 0 || h.nseq < 1) {
                         abortPublish = true;
                     } else {
                         suggestOid_ = h.sid;
@@ -1715,7 +1733,9 @@ private:
         if (pendingRound_) {
             hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
             if (session)
-                (void)hunmin_suggestion_session_round_boundary_at_v2(session, finalWordPrecomposed.c_str(), hunmin_session_now_us(nullptr));
+                (void)hunmin_suggestion_round_boundary_at_v2_owner(
+                    session, recordOwner_, suggestOid_, finalWordPrecomposed.c_str(),
+                    hunmin_session_now_us(nullptr));
         }
 #else
         (void)finalWordPrecomposed;

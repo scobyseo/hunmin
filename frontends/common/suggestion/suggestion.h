@@ -171,6 +171,27 @@ int hunmin_suggestion_write_round_at_v2(
     hunmin_suggestion_session *s, const hunmin_suggestion_input_v2 *inputs,
     int on, uint64_t suggestion_us, uint64_t wall_ms,
     hunmin_suggestion_round_handle *handle_out);
+/* Owner-scoped writer/boundary API (FE25 2027-01-01 amendment: a suggestion
+ * round has one owner and one round token). Each owner (frontend editor or
+ * context) has at most one pending round; different owners may hold pending
+ * rounds concurrently (bounded) and these calls act only on the named owner's
+ * round / sequences. The owner-less APIs above remain legacy single-owner
+ * wrappers using owner 0. */
+int hunmin_suggestion_write_at_v2_owner(
+    hunmin_suggestion_session *s, uint64_t owner,
+    const hunmin_suggestion_input_v2 *in, uint64_t suggestion_us,
+    uint64_t wall_ms, hunmin_suggestion_write_result *out);
+int hunmin_suggestion_write_round_at_v2_owner(
+    hunmin_suggestion_session *s, uint64_t owner,
+    const hunmin_suggestion_input_v2 *inputs, int on,
+    uint64_t suggestion_us, uint64_t wall_ms,
+    hunmin_suggestion_round_handle *handle_out);
+int hunmin_suggestion_round_boundary_at_v2_owner(
+    hunmin_suggestion_session *s, uint64_t owner, uint64_t sid,
+    const char *final_word_utf8, uint64_t event_us);
+int hunmin_suggestion_round_boundary_v2_owner(
+    hunmin_suggestion_session *s, uint64_t owner, uint64_t sid,
+    const char *final_word_utf8);
 int hunmin_suggestion_select_at(hunmin_suggestion_session *s, uint64_t seq,
                            uint64_t sd_ms, uint64_t event_us);
 int hunmin_suggestion_session_round_boundary_at(hunmin_suggestion_session *s,
