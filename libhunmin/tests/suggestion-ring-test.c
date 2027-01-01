@@ -1080,11 +1080,12 @@ static void test_owner_scoped_rounds(void) {
     b.v1.suggested_word = "\xEA\xB0\x80\xEB\x82\x98"; /* 가나 */
     b.v1.typed_word = "\xEA\xB0\x80\xEB\x82\x98";
     b.v1.wt = a.v1.wt;
+    uint64_t wall = hunmin_session_wall_ms();
     hunmin_suggestion_write_result wa, wb;
-    CHECK(hunmin_suggestion_write_at_v2_owner(s, 11, &a, 1000000, 5000, &wa) == 0 &&
+    CHECK(hunmin_suggestion_write_at_v2_owner(s, 11, &a, 1000000, wall, &wa) == 0 &&
               wa.seq == 1,
           "owner A open round");
-    CHECK(hunmin_suggestion_write_at_v2_owner(s, 22, &b, 2000000, 6000, &wb) == 0 &&
+    CHECK(hunmin_suggestion_write_at_v2_owner(s, 22, &b, 2000000, wall, &wb) == 0 &&
               wb.seq == 2,
           "owner B open round without settling A");
     hunmin_suggestion_record_v2 ra, rb;
@@ -1146,12 +1147,13 @@ static void test_owner_scoped_rounds(void) {
     c.v1.suggested_word = "\xEA\xB0\x80\xEB\x82\x98";
     c.v1.typed_word = "\xEA\xB0\x80\xEB\x82\x98";
     c.v1.wt = a0.v1.wt;
+    uint64_t wall2 = hunmin_session_wall_ms();
     hunmin_suggestion_write_result r0, r1, rcw;
-    CHECK(hunmin_suggestion_write_at_v2_owner(s, 33, &a0, 1000000, 5000, &r0) == 0 &&
+    CHECK(hunmin_suggestion_write_at_v2_owner(s, 33, &a0, 1000000, wall2, &r0) == 0 &&
               r0.seq > 0, "owner A row0");
-    CHECK(hunmin_suggestion_write_at_v2_owner(s, 33, &a1, 1000000, 5000, &r1) == 0 &&
+    CHECK(hunmin_suggestion_write_at_v2_owner(s, 33, &a1, 1000000, wall2, &r1) == 0 &&
               r1.seq > 0, "owner A row1");
-    CHECK(hunmin_suggestion_write_at_v2_owner(s, 44, &c, 2000000, 6000, &rcw) == 0 &&
+    CHECK(hunmin_suggestion_write_at_v2_owner(s, 44, &c, 2000000, wall2, &rcw) == 0 &&
               rcw.seq > 0, "owner C open");
     CHECK(hunmin_suggestion_select_at_v2(s, r0.seq, 50, 1300000) == 0, "select A row0");
     CHECK(read_slot_ring(dir2, r1.seq, &ra) && strcmp(ra.v1.oc, "not-chosen") == 0,
