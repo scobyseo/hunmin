@@ -69,6 +69,12 @@ internal class EditorSessionStore<S>(
     val retainedCount: Int get() = retained.size
     fun retainedKeys(): List<EditorKey> = retained.keys.toList()
 
+    /** Read a parked session without removing it (FE23 identity gate). */
+    fun peekRetained(key: EditorKey): S? = retained[key]
+
+    /** Remove and return a parked session the caller must close exactly once. */
+    fun discardRetained(key: EditorKey): S? = retained.remove(key)
+
     fun startInput(
         key: EditorKey,
         restarting: Boolean = false,

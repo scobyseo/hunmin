@@ -110,4 +110,24 @@ class EditorSessionStoreTest {
         assertEquals(a, key(pkg = "app", field = 1, inputType = 1, imeOptions = 0))
         assertEquals(EditorKey.of(null, 0, 0, 0), EditorKey.of("", 0, 0, 0))
     }
+
+    @Test
+    fun peekRetainedReturnsTheParkedSessionWithoutRemovingIt() {
+        val store = EditorSessionStore<Payload>()
+        val a = store.startInput(key()) { Payload("A") }.session
+        store.finishInput()
+        assertSame(a, store.peekRetained(key()))
+        assertEquals(1, store.retainedCount)
+    }
+
+    @Test
+    fun discardRetainedRemovesAndReturnsTheSessionForClosing() {
+        val store = EditorSessionStore<Payload>()
+        val a = store.startInput(key()) { Payload("A") }.session
+        store.finishInput()
+        assertSame(a, store.discardRetained(key()))
+        assertEquals(0, store.retainedCount)
+        // A second discard is a no-op, not a second close.
+        assertEquals(null, store.discardRetained(key()))
+    }
 }
