@@ -82,6 +82,16 @@ internal class EditorSessionStore<S>(
     ): StartInputDecision<S> {
         val retired = ArrayList<S>()
         if (restarting && active != null) {
+            // AOSP restarts the same live editor, sometimes with a changed
+            // EditorInfo tuple (e.g. a password visibility toggle changes
+            // inputType). Keep the live session and adopt the new key, but if a
+            // parked session already exists under that key it is a stale alias
+            // for a different editor: retire it instead of leaving two sessions
+            // reachable through one key (the next finishInput would otherwise
+            // overwrite and leak the displaced session).
+            if (activeKey != key) {
+                retained.remove(key)?.let { retired.add(it) }
+            }
             activeKey = key
             return StartInputDecision(StartInputAction.KEEP_ACTIVE, active!!, retired)
         }

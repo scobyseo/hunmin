@@ -1406,6 +1406,9 @@ class HunminInputMethodService : InputMethodService() {
         val session = decision.session
         when (decision.action) {
             StartInputAction.KEEP_ACTIVE -> {
+                // A changed EditorInfo tuple on restart can retire a stale
+                // parked alias under the new key; close it exactly once.
+                closeSessions(decision.retired)
                 // Same-editor AOSP restart: preserve layer/snapshot/candidate
                 // state; only the editor hint/secure classification refreshes.
                 val wasSecure = session.secure

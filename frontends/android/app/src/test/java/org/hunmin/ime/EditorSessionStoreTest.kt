@@ -130,4 +130,24 @@ class EditorSessionStoreTest {
         // A second discard is a no-op, not a second close.
         assertEquals(null, store.discardRetained(key()))
     }
+
+    @Test
+    fun restartWithChangedKeyKeepsTheLiveSessionAndDropsTheStaleParkedAlias() {
+        val store = EditorSessionStore<Payload>()
+        // An earlier editor that used inputType=2 was parked under that key.
+        val stale = store.startInput(key(inputType = 2)) { Payload("stale") }.session
+        store.finishInput()
+        // The live editor currently runs under inputType=1.
+        val live = store.startInput(key(inputType = 1)) { Payload("live") }.session
+        // AOSP restarts the SAME live editor with a changed tuple (e.g. password
+        // visibility toggle) that collides with the old parked key.
+        val restart = store.startInput(key(inputType = 2), restarting = true) {
+            error("restart must keep the live session")
+        }
+        assertEquals(StartInputAction.KEEP_ACTIVE, restart.action)
+        assertSame(live, restart.session)
+        assertEquals(listOf(stale), restart.retired)
+        // The stale alias is removed; the live session is re-keyed, not parked.
+        assertEquals(0, store.retainedCount)
+    }
 }
