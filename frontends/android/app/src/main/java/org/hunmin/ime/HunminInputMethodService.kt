@@ -185,8 +185,11 @@ class HunminInputMethodService : InputMethodService() {
         /** FE25 15 s ingest timer while the runtime is alive (service handler). */
         const val SUGGESTION_INGEST_TIMER_MS = 15_000L
 
-        internal fun shouldSuggestionTimerRun(enabled: Boolean, secureEditor: Boolean): Boolean =
-            enabled && !secureEditor
+        internal fun shouldSuggestionTimerRun(
+            enabled: Boolean,
+            secureEditor: Boolean,
+            windowVisible: Boolean = true,
+        ): Boolean = enabled && !secureEditor && windowVisible
 
         /** #463 §7: debug builds discover a sideloaded candidate tree in
          *  filesDir/hunmin-candidate only when the app is debuggable AND the
@@ -266,7 +269,7 @@ class HunminInputMethodService : InputMethodService() {
      *  (FE23, issue #518). The active editor's fields
      *  are the service's properties below; parked sessions keep their own
      *  layers, snapshots and candidate state until restored or retired. */
-    private class EditorSession {
+    private class EditorSession(val token: Long) {
         var engine: HunminAdapter? = null
         var latinEngine: HunminAdapter? = null
         var touchEngine: HunminAdapter? = null
@@ -274,7 +277,6 @@ class HunminInputMethodService : InputMethodService() {
         var hint: EditorHint = EditorHint.PLAIN
         var secure: Boolean = false
         var hangulMode: Boolean = true
-        var voiceFieldId: Int = 0
         var closed: Boolean = false
 
         /** Bounded host-text fingerprint captured when this session is parked;
@@ -284,6 +286,10 @@ class HunminInputMethodService : InputMethodService() {
 
     private val editorSessions = EditorSessionStore<EditorSession>()
     private val activeEditor: EditorSession? get() = editorSessions.active
+    /** Monotonic live-session identity for origin binding (FE8/FE23). */
+    private var nextEditorToken: Long = 0L
+    /** FE27 E7: a hidden IME window must not keep reposting the ingest timer. */
+    private var windowHidden: Boolean = false
 
     /** One engine per InputConnection; rebuilt for a fresh editor. */
     private var engine: HunminAdapter?
@@ -306,7 +312,8 @@ class HunminInputMethodService : InputMethodService() {
     private val suggestionTimer = object : Runnable {
         override fun run() {
             suggestionWriter?.timerTick(nowUs())
-            if (shouldSuggestionTimerRun(suggestionEnabledApplied, isSecureEditor))
+            if (!windowHidden &&
+                shouldSuggestionTimerRun(suggestionEnabledApplied, isSecureEditor))
                 suggestionHandler.postDelayed(this, SUGGESTION_INGEST_TIMER_MS)
         }
     }
@@ -417,7 +424,8 @@ class HunminInputMethodService : InputMethodService() {
         } else {
             detachSuggestionLayer()
         }
-        if (shouldSuggestionTimerRun(suggestionEnabledApplied, isSecureEditor))
+        if (!windowHidden &&
+            shouldSuggestionTimerRun(suggestionEnabledApplied, isSecureEditor))
             suggestionHandler.postDelayed(suggestionTimer, SUGGESTION_INGEST_TIMER_MS)
         syncTraceSessionAlive()
     }
@@ -909,12 +917,10 @@ class HunminInputMethodService : InputMethodService() {
     private var voiceSession: VoiceSession? = null
 
     /**
-     * `fieldId` of the editor a voice attempt started in, so a result arriving
-     * after the user switched fields is not committed into the wrong one.
+     * Origin of the in-flight voice attempt: the live session token, EditorKey
+     * and exact InputConnection it started on (FE8 2027-01-01 amendment).
      */
-    private var voiceFieldId: Int
-        get() = activeEditor?.voiceFieldId ?: 0
-        set(value) { activeEditor?.voiceFieldId = value }
+    private var voiceOrigin: VoiceOrigin? = null
 
     /** The engine context; 0 until hunmin_ctx_new succeeds. */
     private var ctx: Long = 0
@@ -1179,12 +1185,28 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        cancelVoiceSession()
+        hanjaOrigin = null
+        keypad?.cancelPendingGestures()
         keypad?.flushTouchCorrection()
         suggestionHandler.removeCallbacks(suggestionTimer)
         detachSuggestionLayer()
-        activeEditor?.let { it.candidate = candidateLifecycle.snapshotEditor() }
-        settleCandidateForFinish(nowUs())
         val us = nowUs()
+        activeEditor?.let { it.candidate = candidateLifecycle.snapshotEditor() }
+        settleCandidateForFinish(us)
+        // The active round was settled by settleCandidateForFinish; clear the
+        // snapshot copy so closeSessions settles only parked/retired rounds.
+        activeEditor?.let {
+            it.candidate = it.candidate.copy(shown = emptyList(), handle = null)
+        }
+        // Cancel/join candidate prepare before layers/ctx free (#463 §3.2).
+        closeCandidateExecutor()
+        candidateHandler.removeCallbacksAndMessages(null)
+        resumeCandidatesAfterHanja()
+        runCatching { unregisterReceiver(hanjaReceiver) }
+        // Close/retire every session while the suggestion writer is still
+        // alive so parked/evicted FE25 rounds settle before writer shutdown.
+        closeSessions(editorSessions.closeAll())
         val integ = suggestionWriter
         if (integ != null) {
             integ.shutdown(us)
@@ -1192,16 +1214,10 @@ class HunminInputMethodService : InputMethodService() {
         suggestionWriter = null
         suggestionEnabledApplied = false
         suggestionSecureApplied = null
-        // Cancel/join candidate prepare before layers/ctx free (#463 §3.2).
-        closeCandidateExecutor()
-        candidateHandler.removeCallbacksAndMessages(null)
         // Close both sinks before anything else. A trace the person still wants
         // is not lost: TraceToggleReceiver stored the case label, so the next
         // service creation resumes it (appending) — see resumeTraceIfEnabled().
         closeTrace()
-        resumeCandidatesAfterHanja()
-        runCatching { unregisterReceiver(hanjaReceiver) }
-        closeSessions(editorSessions.closeAll())
         if (ctx != 0L) {
             HunminNativeBridge.nativeCtxFree(ctx)
             ctx = 0
@@ -1212,8 +1228,26 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     override fun onWindowHidden() {
+        keypad?.cancelPendingGestures()
         keypad?.flushTouchCorrection()
-        suggestionWriter?.setSecureField(isSecureEditor, nowUs())
+        // FE27 E7 / FE23 implicit teardown: cancel the 15 s ingest timer while
+        // hidden so it cannot keep reposting with no active editor, and cancel
+        // voice capture (FE8: capture is cancelled on field loss/teardown).
+        suggestionHandler.removeCallbacks(suggestionTimer)
+        windowHidden = true
+        cancelVoiceSession()
+        // Only an active editor decides the writer secure gate. After
+        // onFinishInput has nulled the active session, leave the last gate
+        // value alone: flipping it to false here would open a parked secure
+        // session's writer gate.
+        val integ = suggestionWriter
+        if (integ != null) {
+            activeEditor?.let {
+                val us = nowUs()
+                integ.setSecureField(it.secure, us)
+                suggestionSecureApplied = it.secure
+            }
+        }
         // FE23 (#518): hiding the window for a temporary
         // app switch keeps the editor's composition, BackSpace snapshot
         // history, candidate round and context ring. Do not settle/finish the
@@ -1223,16 +1257,37 @@ class HunminInputMethodService : InputMethodService() {
         super.onWindowHidden()
     }
 
+    override fun onWindowShown() {
+        super.onWindowShown()
+        windowHidden = false
+        // Re-arm the ingest timer (and re-sync the writer gate/layer) when the
+        // window returns; FE23 retention keeps the pending round untouched.
+        syncSuggestionRecordHook()
+    }
+
     private fun classifyEditor(session: EditorSession, info: EditorInfo?) {
         session.hint = hintForInputType(info?.inputType ?: 0)
         session.secure = isSecureEditorInfo(info?.inputType ?: 0, info?.imeOptions ?: 0)
-        session.voiceFieldId = info?.fieldId ?: 0
     }
 
     private fun closeSessions(sessions: List<EditorSession>) {
+        val us = nowUs()
+        val integ = suggestionWriter
+        val writerActive = integ != null && suggestionEnabledApplied
         for (session in sessions) {
             if (session.closed) continue
             session.closed = true
+            // FE23 implicit teardown / FE25 one-owner: before freeing a retired
+            // or evicted session, settle its parked open suggestion round as
+            // UNKNOWN (no final word is available) when the writer is active,
+            // then clear the handle so it cannot outlive the layer.
+            session.candidate = settleRetiredEditorState(
+                session.candidate,
+                writerActive = writerActive,
+                eventUs = us,
+                roundBoundary = { h, word, eventUs -> integ?.roundBoundary(h, word, eventUs) },
+                ingest = { eventUs -> integ?.ingest(eventUs) },
+            )
             session.engine?.close()
             session.latinEngine?.close()
             session.touchEngine?.close()
@@ -1337,6 +1392,9 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     private fun reattachSession(session: EditorSession) {
+        // FE23: the shared KeypadView's transient page/shift/gesture state
+        // belongs to the previous editor; reset it before re-presenting this one.
+        keypad?.resetForEditor()
         candidateLifecycle.setSecure(session.secure)
         attachTouchMixedHost()
         suggestionSecureApplied = null
@@ -1368,6 +1426,14 @@ class HunminInputMethodService : InputMethodService() {
             info?.inputType ?: 0, info?.imeOptions ?: 0,
         )
         val hadActive = editorSessions.active != null
+        // FE8/FE23: any editor switch/restart with a changed identity cancels
+        // voice capture and invalidates an in-flight Hanja conversation.
+        val sameLiveEditorRestart =
+            restarting && hadActive && editorSessions.activeKey == key
+        if (!sameLiveEditorRestart) {
+            cancelVoiceSession()
+            hanjaOrigin = null
+        }
         val decision: StartInputDecision<EditorSession>
         if (restarting && hadActive) {
             decision = editorSessions.startInput(key, restarting = true) {
@@ -1397,9 +1463,16 @@ class HunminInputMethodService : InputMethodService() {
                 it.candidate = candidateLifecycle.snapshotEditor()
                 it.touchEngine?.parkMixedWork()
             }
+            // FE23: a secure field's session is discarded on field loss, not
+            // parked for a later restore.
+            val discardActive = activeEditor?.secure == true
             detachSuggestionLayer()
-            decision = editorSessions.startInput(key, restarting = false) {
-                EditorSession().also { it.hangulMode = modeStore.recall(KEY_HANGUL_MODE) }
+            decision = editorSessions.startInput(
+                key, restarting = false, discardActive = discardActive,
+            ) {
+                EditorSession(++nextEditorToken).also {
+                    it.hangulMode = modeStore.recall(KEY_HANGUL_MODE)
+                }
             }
             closeSessions(decision.retired)
         }
@@ -1433,6 +1506,10 @@ class HunminInputMethodService : InputMethodService() {
                 classifyEditor(session, info)
                 candidateLifecycle.setSecure(session.secure)
                 if (session.secure) purgeSecureSession(session)
+                // FE23: returning to a parked editor writes its mode back to
+                // the remembered preference, so process death after the return
+                // does not lose the mode this session kept while parked.
+                modeStore.remember(KEY_HANGUL_MODE, session.hangulMode)
                 reattachSession(session)
             }
             StartInputAction.NEW_EDITOR -> {
@@ -1447,6 +1524,9 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     override fun onFinishInput() {
+        cancelVoiceSession()
+        hanjaOrigin = null
+        keypad?.cancelPendingGestures()
         keypad?.flushTouchCorrection()
         suggestionHandler.removeCallbacks(suggestionTimer)
         val active = editorSessions.active
@@ -1454,18 +1534,34 @@ class HunminInputMethodService : InputMethodService() {
             super.onFinishInput()
             return
         }
+        val us = nowUs()
         // FE23 (#518): temporary app/window switch parks
         // the same editor's session instead of closing it. The base
         // implementation calls finishComposingText on the old connection, which
         // would commit the composing region and duplicate it on return, so it
         // is deliberately not called while the session is retained.
         active.candidate = candidateLifecycle.snapshotEditor()
-        active.hostFingerprint = EditorFieldContinuity.fingerprint(
-            currentInputConnection?.getTextBeforeCursor(FieldTextFingerprint.TAIL_CHARS, 0),
-        )
-        active.touchEngine?.parkMixedWork()
+        val retain = !active.secure
+        if (retain) {
+            active.hostFingerprint = EditorFieldContinuity.fingerprint(
+                currentInputConnection?.getTextBeforeCursor(FieldTextFingerprint.TAIL_CHARS, 0),
+            )
+            active.touchEngine?.parkMixedWork()
+        } else {
+            // FE23: secure-field reset is explicit teardown, not retention.
+            // Purge the secure session and discard it instead of parking it.
+            // Keep the writer secure gate fail-closed before the active slot
+            // is cleared (isSecureEditor becomes false once active is null).
+            val integ = suggestionWriter
+            if (integ != null) {
+                integ.setSecureField(true, us)
+                suggestionSecureApplied = true
+            }
+            purgeSecureSession(active)
+            active.candidate = CandidateEditorState(secure = true)
+        }
         detachSuggestionLayer()
-        closeSessions(editorSessions.finishInput())
+        closeSessions(editorSessions.finishInput(retain = retain))
         candidateLifecycle.resetEditorState(secure = false)
         keypad?.setCandidates(emptyList())
     }
@@ -1545,11 +1641,10 @@ class HunminInputMethodService : InputMethodService() {
      */
     private fun refreshStrip() {
         picker?.applyStyle(toolbarStyle())
-        // The strip follows the SERVICE's mode, not its own last value.
-        // onStartInput restarts every session in Hangul mode, so a strip that
-        // only ever heard about toggles would keep showing the letter from the
-        // previous field while the IME had already switched back. Caught by tier
-        // E2 asserting the letter before a rebound keypress.
+        // The strip follows the active session's mode (FE23: a parked session
+        // keeps its own mode and a restored session writes it back to the
+        // preference and republishes it here), so a strip that only ever heard
+        // about toggles would disagree with the active editor.
         picker?.setMode(isHangulMode)
         picker?.setLayouts(LayoutRegistry.sorted(availableLayouts()))
         // The indicator shows the layout that is composing right now, so it is
@@ -2021,6 +2116,7 @@ class HunminInputMethodService : InputMethodService() {
         }
         // FE21: during a conversion the Hanja key is the one-gesture cancel.
         if (e.conversionActive()) {
+            hanjaOrigin = null
             resumeCandidatesAfterHanja()
             currentInputConnection?.let { e.cancelConversion(it) }
             return
@@ -2050,7 +2146,9 @@ class HunminInputMethodService : InputMethodService() {
         /* FE21/24 (#463 §2.3): opening Hanja suspends the FE24 list on the
          * touch owner and hides the strip; every exit path calls suspend(0). */
         suspendCandidatesForHanja()
-        launchHanjaList(preedit, count, reverse)
+        val origin = HanjaOrigin(activeEditor?.token ?: 0L, ++nextHanjaRoundToken)
+        hanjaOrigin = origin
+        launchHanjaList(preedit, count, reverse, origin)
     }
 
     /**
@@ -2063,8 +2161,14 @@ class HunminInputMethodService : InputMethodService() {
      * candidate is, and a "hanja:" prefix in front of an already-glossed
      * candidate was pure noise.
      */
-    private fun launchHanjaList(round: String, count: Int, reverse: Boolean = false) {
+    private fun launchHanjaList(
+        round: String,
+        count: Int,
+        reverse: Boolean = false,
+        origin: HanjaOrigin? = null,
+    ) {
         val e = engine ?: return
+        val token = origin ?: hanjaOrigin ?: return
         val candidates = mutableListOf<String>()
         val details = mutableListOf<String>()
         for (i in 0 until count) {
@@ -2081,6 +2185,8 @@ class HunminInputMethodService : InputMethodService() {
             putExtra(OverlayActivity.EXTRA_HANJA_CANDIDATES, candidates.toTypedArray())
             putExtra(OverlayActivity.EXTRA_HANJA_DETAILS, details.toTypedArray())
             putExtra(OverlayActivity.EXTRA_HANJA_REVERSE, reverse)
+            putExtra(OverlayActivity.EXTRA_HANJA_ORIGIN_EDITOR, token.editorToken)
+            putExtra(OverlayActivity.EXTRA_HANJA_ORIGIN_ROUND, token.roundToken)
             addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(intent)
@@ -2164,6 +2270,15 @@ class HunminInputMethodService : InputMethodService() {
         Log.i(TAG, "hunmin: trace resumed after a service restart (case=$case)")
     }
 
+    /** Origin of the current Hanja overlay conversation (FE23/FE27). */
+    private var hanjaOrigin: HanjaOrigin? = null
+    private var nextHanjaRoundToken: Long = 0L
+
+    private fun endHanjaConversation() {
+        hanjaOrigin = null
+        resumeCandidatesAfterHanja()
+    }
+
     /**
      * Receive the Hanja picked in OverlayActivity and commit it.
      *
@@ -2174,25 +2289,42 @@ class HunminInputMethodService : InputMethodService() {
      * composing Hangul first so the Hanja REPLACES it. commitExternalText would
      * append after it ("한恨"), because that path is invariant 5's voice
      * pass-through, not a conversion. Explicit-package broadcast, so only this
-     * app hears it.
+     * app hears it. Every broadcast must carry the active editor/round origin
+     * token or it is dropped (FE23/FE27 E5).
      */
     private val hanjaReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action
+            val hanjaAction = action == OverlayActivity.ACTION_HANJA_SELECTED ||
+                action == OverlayActivity.ACTION_HANJA_CANCELLED ||
+                action == OverlayActivity.ACTION_HANJA_STEP
+            val expected = hanjaOrigin
+            if (hanjaAction) {
+                val inEditor = intent?.getLongExtra(
+                    OverlayActivity.EXTRA_HANJA_ORIGIN_EDITOR, 0L,
+                ) ?: 0L
+                val inRound = intent?.getLongExtra(
+                    OverlayActivity.EXTRA_HANJA_ORIGIN_ROUND, 0L,
+                ) ?: 0L
+                if (!hanjaOriginMatches(expected, inEditor, inRound, activeEditor?.token)) {
+                    Log.i(TAG, "hunmin: dropped stale Hanja broadcast action=$action")
+                    return
+                }
+            }
             val target = currentInputConnection
             val e = engine
-            val action = intent?.action
             if (action == OverlayActivity.ACTION_HANJA_SELECTED) {
                 val selected = intent.getStringExtra(OverlayActivity.EXTRA_SELECTED_HANJA)
                 val reverse = intent.getBooleanExtra(OverlayActivity.EXTRA_HANJA_REVERSE, false)
                 val index = intent.getIntExtra(OverlayActivity.EXTRA_SELECTED_INDEX, -1)
-                if (target == null) { resumeCandidatesAfterHanja(); return }
+                if (target == null) { endHanjaConversation(); return }
                 if (reverse) {
                     // FE22: replace the selected Hanja with the chosen Hangul reading.
                     if (!selected.isNullOrEmpty()) {
                         val ok = e?.replaceSelection(target, selected) ?: false
                         Log.i(TAG, "hunmin: Hanja selected '$selected' reverse=true committed=$ok")
                     }
-                    resumeCandidatesAfterHanja()
+                    endHanjaConversation()
                     return
                 }
                 if (e != null && index >= 0) {
@@ -2202,19 +2334,19 @@ class HunminInputMethodService : InputMethodService() {
                     val next = e.chooseCandidate(target, index)
                     if (next > 0) {
                         e.updatePreedit(target)
-                        launchHanjaList(e.conversionRound(), next)
+                        launchHanjaList(e.conversionRound(), next, origin = expected)
                     } else {
                         e.updatePreedit(target)
-                        resumeCandidatesAfterHanja()
+                        endHanjaConversation()
                     }
                     Log.i(TAG, "hunmin: Hanja index=$index next=$next")
                 } else if (!selected.isNullOrEmpty()) {
                     // Pre-#303 callers send the text only.
                     e?.commitHanja(target, selected)
-                    resumeCandidatesAfterHanja()
+                    endHanjaConversation()
                     Log.i(TAG, "hunmin: Hanja selected '$selected' committed")
                 } else {
-                    resumeCandidatesAfterHanja()
+                    endHanjaConversation()
                 }
                 return
             }
@@ -2224,7 +2356,7 @@ class HunminInputMethodService : InputMethodService() {
                     // the whole session is undone, nothing was delivered. A no-op
                     // when no round was chosen (and for a reverse list).
                     if (target != null) e?.cancelConversion(target)
-                    resumeCandidatesAfterHanja()
+                    endHanjaConversation()
                 }
                 OverlayActivity.ACTION_HANJA_STEP -> {
                     val delta = intent.getIntExtra(OverlayActivity.EXTRA_HANJA_STEP, 0)
@@ -2239,9 +2371,9 @@ class HunminInputMethodService : InputMethodService() {
                         delta = delta,
                     ) { e!!.stepCandidates(delta) }
                     if (decision.resume) {
-                        resumeCandidatesAfterHanja()
+                        endHanjaConversation()
                     } else if (e != null) {
-                        launchHanjaList(e.conversionRound(), decision.nextCount)
+                        launchHanjaList(e.conversionRound(), decision.nextCount, origin = expected)
                     }
                 }
             }
@@ -2272,16 +2404,32 @@ class HunminInputMethodService : InputMethodService() {
      * therefore leaves the IME typing and reports itself, because a voice
      * attempt that throws into the key path takes the whole keyboard with it.
      */
+    private fun cancelVoiceSession() {
+        val session = voiceSession ?: return
+        voiceSession = null
+        voiceOrigin = null
+        // Drop late callbacks from a cancelled capture (FE8: cancellation
+        // discards the result rather than delivering it later).
+        session.onResult = null
+        session.stop()
+        picker?.setMicState(VoiceState.IDLE)
+    }
+
     fun startVoiceInput() {
         Log.i(TAG, "voice: startVoiceInput (hangul=$isHangulMode, inFlight=${voiceSession != null})")
         if (voiceSession != null) {
             // Already listening; a second tap cancels, which is what a mic
             // button that toggles is expected to do.
-            voiceSession?.stop()
-            voiceSession = null
-            picker?.setMicState(VoiceState.IDLE)
+            cancelVoiceSession()
             return
         }
+        // FE8 2027-01-01: capture the originating session, EditorKey and
+        // InputConnection; a result is delivered only to that same live editor.
+        val origin = VoiceOrigin(
+            sessionToken = activeEditor?.token ?: 0L,
+            key = editorSessions.activeKey,
+            connection = currentInputConnection,
+        )
         // Determine language based on current mode
         val language = if (isHangulMode) "ko-KR" else "en-US"
         val session = VoiceSession(
@@ -2292,56 +2440,60 @@ class HunminInputMethodService : InputMethodService() {
         // Show listening state (blue)
         picker?.setMicState(VoiceState.LISTENING)
         session.onResult = { result ->
-            voiceSession = null
-            picker?.setMicState(VoiceState.IDLE)
-            when (result) {
-                is VoiceResult.Got -> {
-                    // Verify the service is still on the same editor before
-                    // committing: the user can switch fields mid-utterance, and
-                    // committing into the wrong one is worse than dropping it.
-                    if (isCurrentEditor(currentInputEditorInfo)) {
-                        commitExternalText(result.text)
-                    } else {
-                        Log.i(TAG, "hunmin: the editor changed during dictation; dropped")
+            if (voiceSession !== session) {
+                Log.i(TAG, "hunmin: cancelled voice session reported; dropped")
+            } else {
+                voiceSession = null
+                voiceOrigin = null
+                picker?.setMicState(VoiceState.IDLE)
+                when (result) {
+                    is VoiceResult.Got -> {
+                        // Verify the service is still on the same editor and
+                        // input connection before committing: the user can
+                        // switch fields mid-utterance, and committing into the
+                        // wrong one is worse than dropping it.
+                        if (origin.matches(
+                                activeEditor?.token,
+                                editorSessions.activeKey,
+                                currentInputConnection,
+                            )
+                        ) {
+                            commitExternalText(result.text)
+                        } else {
+                            Log.i(TAG, "hunmin: the editor changed during dictation; dropped")
+                        }
                     }
+                    is VoiceResult.Failed ->
+                        Log.w(TAG, "hunmin: voice failed (${result.reason})")
+                    VoiceResult.NothingHeard -> Log.i(TAG, "hunmin: nothing heard")
+
+                    // The prompt is up and nothing else happened. Not a failure
+                    // and not [PermissionDenied]: no answer exists yet, and the
+                    // IME cannot receive one (B5). Tapping the mic again after
+                    // the dialog closes re-reads checkSelfPermission and either
+                    // starts the recogniser or reports the denial.
+                    VoiceResult.PermissionAsked ->
+                        Log.i(TAG, "hunmin: asked for RECORD_AUDIO; tap the mic again " +
+                            "once the dialog is done")
+
+                    // Not granted, and nobody asked or the user said no. A real
+                    // outcome, not an error to retry: the keyboard keeps typing
+                    // and says where the switch is, because on this path there
+                    // is no settings surface of ours to send the user to.
+                    VoiceResult.PermissionDenied ->
+                        Log.w(TAG, "hunmin: RECORD_AUDIO not granted; grant it in " +
+                            "Settings > Apps > Default keyboard apps. The keyboard " +
+                            "itself is unaffected.")
+
+                    VoiceResult.Unavailable ->
+                        Log.w(TAG, "hunmin: no speech path on this device; IME unaffected")
                 }
-                is VoiceResult.Failed -> Log.w(TAG, "hunmin: voice failed (${result.reason})")
-                VoiceResult.NothingHeard -> Log.i(TAG, "hunmin: nothing heard")
-
-                // The prompt is up and nothing else happened. Not a failure and
-                // not [PermissionDenied]: no answer exists yet, and the IME
-                // cannot receive one (B5). Tapping the mic again after the
-                // dialog closes re-reads checkSelfPermission and either starts
-                // the recogniser or reports the denial.
-                VoiceResult.PermissionAsked ->
-                    Log.i(TAG, "hunmin: asked for RECORD_AUDIO; tap the mic again " +
-                        "once the dialog is done")
-
-                // Not granted, and nobody asked or the user said no. A real
-                // outcome, not an error to retry: the keyboard keeps typing and
-                // says where the switch is, because on this path there is no
-                // settings surface of ours to send the user to.
-                VoiceResult.PermissionDenied ->
-                    Log.w(TAG, "hunmin: RECORD_AUDIO not granted; grant it in " +
-                        "Settings > Apps > Default keyboard apps. The keyboard " +
-                        "itself is unaffected.")
-
-                VoiceResult.Unavailable ->
-                    Log.w(TAG, "hunmin: no speech path on this device; IME unaffected")
             }
         }
+        voiceOrigin = origin
         voiceSession = session
         session.start()
     }
-
-    /**
-     * False when [editor] is not the one this service is currently bound to.
-     *
-     * `currentInputEditorInfo` is null while no field is focused, and that is
-     * also "not the editor we started with".
-     */
-    private fun isCurrentEditor(editor: android.view.inputmethod.EditorInfo?): Boolean =
-        editor != null && editor.fieldId == voiceFieldId
 
     /**
      * Invariant 5's front door: text from outside the keyboard.

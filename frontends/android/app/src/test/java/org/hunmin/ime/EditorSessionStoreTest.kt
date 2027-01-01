@@ -132,6 +132,33 @@ class EditorSessionStoreTest {
     }
 
     @Test
+    fun discardOnFinishRetiresTheActiveSessionWithoutParkingIt() {
+        val store = EditorSessionStore<Payload>()
+        val secure = store.startInput(key()) { Payload("secure") }.session
+        // FE23 secure-field reset / explicit teardown: finish with retain=false
+        // returns the session for closing and leaves nothing parked.
+        assertEquals(listOf(secure), store.finishInput(retain = false))
+        assertEquals(0, store.retainedCount)
+        assertEquals(null, store.peekRetained(key()))
+        assertTrue(store.closeAll().isEmpty())
+        // The discarded editor is not restored on the next start of the key.
+        val next = store.startInput(key()) { Payload("fresh") }
+        assertEquals(StartInputAction.NEW_EDITOR, next.action)
+        assertNotSame(secure, next.session)
+    }
+
+    @Test
+    fun discardActiveOnSwitchRetiresTheOldSessionInsteadOfParkingIt() {
+        val store = EditorSessionStore<Payload>()
+        val secure = store.startInput(key()) { Payload("secure") }.session
+        val other = store.startInput(key(pkg = "other"), discardActive = true) { Payload("other") }
+        assertEquals(StartInputAction.NEW_EDITOR, other.action)
+        assertEquals(listOf(secure), other.retired)
+        assertEquals(0, store.retainedCount)
+        assertEquals(null, store.peekRetained(key()))
+    }
+
+    @Test
     fun restartWithChangedKeyKeepsTheLiveSessionAndDropsTheStaleParkedAlias() {
         val store = EditorSessionStore<Payload>()
         // An earlier editor that used inputType=2 was parked under that key.

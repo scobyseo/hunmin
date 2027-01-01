@@ -208,6 +208,31 @@ class KeypadView(context: Context) : LinearLayout(context) {
         if (state.page != from) UiTraceRecorder.page(from.name, state.page.name, trigger)
     }
 
+    /**
+     * FE23 session switch / reattach: transient keypad state (symbol page,
+     * shift, caps, an in-flight press) belongs to the previous editor. Drop
+     * pending gesture callbacks, clear the press point and return to the text
+     * page with shift released before the new editor is drawn.
+     */
+    fun resetForEditor() {
+        handler.removeCallbacksAndMessages(null)
+        clearPress()
+        activeTouchTarget = null
+        state.resetForEditor()
+        rebuild()
+    }
+
+    /**
+     * FE27 E7 / FE23 implicit teardown: hide or finish cancels pending
+     * long-press/gesture runnables and discards the in-flight press without
+     * changing the retained page/shift state.
+     */
+    fun cancelPendingGestures() {
+        handler.removeCallbacksAndMessages(null)
+        clearPress()
+        activeTouchTarget = null
+    }
+
     /** KP24's setting in force; the service keeps it in step with the store. */
     private var edgeMargin: EdgeMargin = EdgeMargin.DEFAULT
 

@@ -594,6 +594,9 @@ class SuggestionRecordWriterTest {
         assertEquals(true, HunminInputMethodService.shouldSuggestionTimerRun(true, false))
         assertEquals(false, HunminInputMethodService.shouldSuggestionTimerRun(true, true))
         assertEquals(false, HunminInputMethodService.shouldSuggestionTimerRun(false, false))
+        // FE27 E7: a hidden window never keeps the 15 s ingest timer running.
+        assertEquals(false, HunminInputMethodService.shouldSuggestionTimerRun(true, false, windowVisible = false))
+        assertEquals(true, HunminInputMethodService.shouldSuggestionTimerRun(true, false, windowVisible = true))
         val d = File(System.getProperty("java.io.tmpdir"), "suggestion-gate-${System.nanoTime()}")
         try {
             val integration = createSuggestionRecordIntegration(d, true)
