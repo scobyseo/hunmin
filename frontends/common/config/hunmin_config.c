@@ -37,7 +37,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "HangulLayout", [FCITX_IDX] = "HangulLayout",
                     [IBUS_IDX] = "hangul-layout", [ANDROID_IDX] = "layout_hangul" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_LAYOUT_DATA, .layout_slot = 1,
+        .requires_bits = HUNMIN_CFG_REQ_LAYOUT_DATA, .layout_slot = 1,
         .env_override_bit = 2,
     },
     [HUNMIN_CFG_OPT_LATIN_LAYOUT] = {
@@ -47,7 +47,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "LatinLayout", [FCITX_IDX] = "LatinLayout",
                     [IBUS_IDX] = "latin-layout", [ANDROID_IDX] = "layout_latin" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_LAYOUT_DATA, .layout_slot = 2,
+        .requires_bits = HUNMIN_CFG_REQ_LAYOUT_DATA, .layout_slot = 2,
         .env_override_bit = 3,
     },
     [HUNMIN_CFG_OPT_COMMIT_UNIT] = {
@@ -57,7 +57,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "CommitUnit", [FCITX_IDX] = "CommitBehavior",
                     [IBUS_IDX] = "commit-unit", [ANDROID_IDX] = "commit_behavior" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_COMMIT_CODEC, .env_override_bit = -1,
+        .requires_bits = HUNMIN_CFG_REQ_COMMIT_CODEC, .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_AUTOSWITCH] = {
         .id = "autoswitch", .category = HUNMIN_CFG_CAT_INPUT,
@@ -67,7 +67,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "Autoswitch", [FCITX_IDX] = "AutoSwitch",
                     [IBUS_IDX] = "autoswitch", [ANDROID_IDX] = "autoswitch" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_AUTOSWITCH_READY | HUNMIN_CFG_REQ_LIVE_HOST,
+        .requires_bits = HUNMIN_CFG_REQ_AUTOSWITCH_READY | HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = 1,
     },
     [HUNMIN_CFG_OPT_LANGUAGE_KEYS] = {
@@ -96,7 +96,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = NULL, [FCITX_IDX] = "CandidateEnabled",
                     [IBUS_IDX] = "candidate-enabled", [ANDROID_IDX] = NULL },
         .exception = { EXC_NO_CANDIDATE_ENABLE, NULL, NULL, EXC_NO_CANDIDATE_ENABLE },
-        .requires = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_LIVE_HOST,
+        .requires_bits = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_CANDIDATE_SHOWN_MAX] = {
@@ -107,7 +107,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "CandidateShownMax", [FCITX_IDX] = "CandidateMax",
                     [IBUS_IDX] = "candidate-max", [ANDROID_IDX] = "candidate_shown_max" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
+        .requires_bits = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_CANDIDATE_MAX] = {
@@ -118,7 +118,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "CandidateListMax", [FCITX_IDX] = "CandidateListMax",
                     [IBUS_IDX] = "candidate-list-max", [ANDROID_IDX] = "candidate_max" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
+        .requires_bits = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_CANDIDATE_SHOW_EXACT] = {
@@ -129,7 +129,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "CandidateShowExact", [FCITX_IDX] = "CandidateShowExact",
                     [IBUS_IDX] = "candidate-show-exact", [ANDROID_IDX] = "candidate_show_exact" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
+        .requires_bits = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_CANDIDATE_MIN_MARGIN_MILLI] = {
@@ -142,7 +142,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
                     [IBUS_IDX] = "candidate-min-margin-milli",
                     [ANDROID_IDX] = "candidate_min_margin_milli" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
+        .requires_bits = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_CANDIDATE_GUARD_DIST0] = {
@@ -153,7 +153,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "CandidateGuardDist0", [FCITX_IDX] = "CandidateGuardDist0",
                     [IBUS_IDX] = "candidate-guard-dist0", [ANDROID_IDX] = "candidate_guard_dist0" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
+        .requires_bits = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_CANDIDATE_GUARD_SUPPRESS_VALID] = {
@@ -166,7 +166,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
                     [IBUS_IDX] = "candidate-guard-suppress-valid",
                     [ANDROID_IDX] = "candidate_guard_suppress_valid" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
+        .requires_bits = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_CANDIDATE_EDIT_RADIUS] = {
@@ -177,7 +177,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "CandidateEditRadius", [FCITX_IDX] = "CandidateEditRadius",
                     [IBUS_IDX] = "candidate-edit-radius", [ANDROID_IDX] = "candidate_edit_radius" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
+        .requires_bits = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS] = {
@@ -187,7 +187,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "CandidateSelectKeys", [FCITX_IDX] = "CandidateSelectKeys",
                     [IBUS_IDX] = "candidate-select-keys", [ANDROID_IDX] = NULL },
         .exception = { NULL, NULL, NULL, EXC_ANDROID_SELECTION },
-        .requires = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE |
+        .requires_bits = HUNMIN_CFG_REQ_CANDIDATE_DATA | HUNMIN_CFG_REQ_CANDIDATE_SURFACE |
                     HUNMIN_CFG_REQ_SELECTION_SURFACE | HUNMIN_CFG_REQ_SELECTION_CODEC |
                     HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = -1,
@@ -199,7 +199,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "SpecialMods#AUTOSWITCH", [FCITX_IDX] = "AutoSwitchMod",
                     [IBUS_IDX] = "auto-switch-mod", [ANDROID_IDX] = "special_mods#AUTOSWITCH" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_AUTOSWITCH_MOD | HUNMIN_CFG_REQ_MODIFIER_CODEC |
+        .requires_bits = HUNMIN_CFG_REQ_AUTOSWITCH_MOD | HUNMIN_CFG_REQ_MODIFIER_CODEC |
                     HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = -1,
     },
@@ -210,7 +210,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "SpecialMods#VOICE", [FCITX_IDX] = "VoiceMod",
                     [IBUS_IDX] = "voice-mod", [ANDROID_IDX] = "special_mods#VOICE" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_VOICE_CAP | HUNMIN_CFG_REQ_MODIFIER_CODEC |
+        .requires_bits = HUNMIN_CFG_REQ_VOICE_CAP | HUNMIN_CFG_REQ_MODIFIER_CODEC |
                     HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = -1,
     },
@@ -222,7 +222,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "SuggestionRecord", [FCITX_IDX] = "SuggestionRecord",
                     [IBUS_IDX] = "suggestion-record", [ANDROID_IDX] = "suggestion_record_enabled" },
         .exception = { EXC_BUILD_RECORD, EXC_BUILD_RECORD, EXC_BUILD_RECORD, EXC_BUILD_RECORD },
-        .requires = HUNMIN_CFG_REQ_RECORD_BUILD | HUNMIN_CFG_REQ_CANDIDATE_DATA |
+        .requires_bits = HUNMIN_CFG_REQ_RECORD_BUILD | HUNMIN_CFG_REQ_CANDIDATE_DATA |
                     HUNMIN_CFG_REQ_CANDIDATE_SURFACE | HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = 0,
     },
@@ -233,7 +233,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .native = { [TSF_IDX] = "SuggestionReset", [FCITX_IDX] = "SuggestionReset",
                     [IBUS_IDX] = "suggestion-reset-nonce", [ANDROID_IDX] = "suggestion_record_reset" },
         .exception = { EXC_BUILD_RECORD, EXC_BUILD_RECORD, EXC_BUILD_RECORD, EXC_BUILD_RECORD },
-        .requires = HUNMIN_CFG_REQ_RECORD_BUILD | HUNMIN_CFG_REQ_LIVE_HOST,
+        .requires_bits = HUNMIN_CFG_REQ_RECORD_BUILD | HUNMIN_CFG_REQ_LIVE_HOST,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_TOOLBAR_STYLE] = {
@@ -250,7 +250,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .type = HUNMIN_CFG_TYPE_ENUM, .default_source = "store-declaration",
         .native = { [ANDROID_IDX] = "swipe_left_delete" },
         .exception = { NULL, NULL, NULL, NULL },
-        .host_only = 1, .requires = HUNMIN_CFG_REQ_KEYPAD_FEATURE,
+        .host_only = 1, .requires_bits = HUNMIN_CFG_REQ_KEYPAD_FEATURE,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_KEYPAD_EDGE_MARGIN] = {
@@ -260,7 +260,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .has_range = 1, .min_value = 0, .max_value = 8,
         .native = { [ANDROID_IDX] = "keypad_edge_margin" },
         .exception = { NULL, NULL, NULL, NULL },
-        .host_only = 1, .requires = HUNMIN_CFG_REQ_KEYPAD_FEATURE,
+        .host_only = 1, .requires_bits = HUNMIN_CFG_REQ_KEYPAD_FEATURE,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_KEYPAD_LONG_PRESS_TIMEOUT] = {
@@ -270,7 +270,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .has_range = 1, .min_value = 100, .max_value = 500,
         .native = { [ANDROID_IDX] = "long_press_timeout_ms" },
         .exception = { NULL, NULL, NULL, NULL },
-        .host_only = 1, .requires = HUNMIN_CFG_REQ_KEYPAD_FEATURE,
+        .host_only = 1, .requires_bits = HUNMIN_CFG_REQ_KEYPAD_FEATURE,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_KEY_BINDING_VOICE] = {
@@ -279,7 +279,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .type = HUNMIN_CFG_TYPE_KEYLIST, .default_source = "store-declaration",
         .native = { [ANDROID_IDX] = "hunmin_keys#voice" },
         .exception = { NULL, NULL, NULL, NULL },
-        .host_only = 1, .requires = HUNMIN_CFG_REQ_VOICE_CAP,
+        .host_only = 1, .requires_bits = HUNMIN_CFG_REQ_VOICE_CAP,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_KEY_BINDING_AUTO_TOGGLE] = {
@@ -288,7 +288,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .type = HUNMIN_CFG_TYPE_KEYLIST, .default_source = "store-declaration",
         .native = { [ANDROID_IDX] = "hunmin_keys#auto_toggle" },
         .exception = { NULL, NULL, NULL, NULL },
-        .host_only = 1, .requires = HUNMIN_CFG_REQ_AUTOSWITCH_MOD,
+        .host_only = 1, .requires_bits = HUNMIN_CFG_REQ_AUTOSWITCH_MOD,
         .env_override_bit = -1,
     },
     [HUNMIN_CFG_OPT_RESET_ALL] = {
@@ -297,7 +297,7 @@ static const hunmin_cfg_option g_options[HUNMIN_CFG_OPT_COUNT] = {
         .type = HUNMIN_CFG_TYPE_ACTION, .default_source = "action",
         .native = { [FCITX_IDX] = "ResetDefaults" },
         .exception = { NULL, NULL, NULL, NULL },
-        .requires = HUNMIN_CFG_REQ_RESET_ACTION, .env_override_bit = -1,
+        .requires_bits = HUNMIN_CFG_REQ_RESET_ACTION, .env_override_bit = -1,
     },
 };
 
@@ -515,7 +515,7 @@ int hunmin_config_evaluate(int option_id, const hunmin_cfg_snapshot *snap,
 
     /* Live host state required but unavailable: offline answers that need a
      * live host are unknown, not guessed. */
-    if ((opt->requires & HUNMIN_CFG_REQ_LIVE_HOST) && snap->enforce_live_host) {
+    if ((opt->requires_bits & HUNMIN_CFG_REQ_LIVE_HOST) && snap->enforce_live_host) {
         if (snap->host_state_disagreement) {
             out->status = HUNMIN_CFG_STATUS_UNKNOWN_HOST;
             out->reason = HUNMIN_CFG_REASON_HOST_DISAGREEMENT;
@@ -537,7 +537,7 @@ int hunmin_config_evaluate(int option_id, const hunmin_cfg_snapshot *snap,
     }
 
     /* Build capability gates the record rows. */
-    if ((opt->requires & HUNMIN_CFG_REQ_RECORD_BUILD) && !snap->record_build) {
+    if ((opt->requires_bits & HUNMIN_CFG_REQ_RECORD_BUILD) && !snap->record_build) {
         out->status = HUNMIN_CFG_STATUS_UNAVAILABLE;
         out->reason = HUNMIN_CFG_REASON_BUILD_ABSENT;
         out->effective_from = "build";
@@ -545,7 +545,7 @@ int hunmin_config_evaluate(int option_id, const hunmin_cfg_snapshot *snap,
     }
 
     /* Candidate feature/data/surface gates. */
-    if (opt->requires & HUNMIN_CFG_REQ_CANDIDATE_DATA) {
+    if (opt->requires_bits & HUNMIN_CFG_REQ_CANDIDATE_DATA) {
         if (snap->candidate_data_status != HUNMIN_CANDIDATE_DATA_READY) {
             out->status = HUNMIN_CFG_STATUS_UNAVAILABLE;
             out->reason = candidate_status_reason(snap->candidate_data_status);
@@ -553,14 +553,14 @@ int hunmin_config_evaluate(int option_id, const hunmin_cfg_snapshot *snap,
             return 0;
         }
     }
-    if ((opt->requires & HUNMIN_CFG_REQ_CANDIDATE_SURFACE) &&
+    if ((opt->requires_bits & HUNMIN_CFG_REQ_CANDIDATE_SURFACE) &&
         !snap->candidate_surface_present) {
         out->status = HUNMIN_CFG_STATUS_UNAVAILABLE;
         out->reason = HUNMIN_CFG_REASON_CANDIDATE_SURFACE_UNSUPPORTED;
         out->effective_from = "owner";
         return 0;
     }
-    if ((opt->requires & HUNMIN_CFG_REQ_SELECTION_SURFACE) &&
+    if ((opt->requires_bits & HUNMIN_CFG_REQ_SELECTION_SURFACE) &&
         !snap->selection_key_surface) {
         out->status = HUNMIN_CFG_STATUS_UNAVAILABLE;
         out->reason = HUNMIN_CFG_REASON_SELECTION_SURFACE_UNSUPPORTED;
@@ -570,9 +570,9 @@ int hunmin_config_evaluate(int option_id, const hunmin_cfg_snapshot *snap,
 
     /* Automatic switch and its dependent modifier: syllable commit masks the
      * switch effective value to 0 and makes the modifier unavailable. */
-    if (opt->requires & (HUNMIN_CFG_REQ_AUTOSWITCH_READY | HUNMIN_CFG_REQ_AUTOSWITCH_MOD)) {
+    if (opt->requires_bits & (HUNMIN_CFG_REQ_AUTOSWITCH_READY | HUNMIN_CFG_REQ_AUTOSWITCH_MOD)) {
         if (snap->commit_syllable) {
-            if ((opt->requires & HUNMIN_CFG_REQ_AUTOSWITCH_READY)) {
+            if ((opt->requires_bits & HUNMIN_CFG_REQ_AUTOSWITCH_READY)) {
                 out->status = HUNMIN_CFG_STATUS_MASKED;
                 out->reason = HUNMIN_CFG_REASON_SYLLABLE_COMMIT;
                 out->effective_int = 0;
@@ -597,7 +597,7 @@ int hunmin_config_evaluate(int option_id, const hunmin_cfg_snapshot *snap,
 
     /* Voice capability: ungranted Android RECORD_AUDIO is a prompt note, not
      * unavailability; a missing recognizer/voice path is unavailable. */
-    if (opt->requires & HUNMIN_CFG_REQ_VOICE_CAP) {
+    if (opt->requires_bits & HUNMIN_CFG_REQ_VOICE_CAP) {
         if (snap->voice_capability == 0) {
             out->status = HUNMIN_CFG_STATUS_UNAVAILABLE;
             out->reason = HUNMIN_CFG_REASON_HOST_UNSUPPORTED;
@@ -610,7 +610,7 @@ int hunmin_config_evaluate(int option_id, const hunmin_cfg_snapshot *snap,
 
     /* Android keypad rows depend on the feature existing, not current
      * visibility; hidden for an editor is an informational note. */
-    if (opt->requires & HUNMIN_CFG_REQ_KEYPAD_FEATURE) {
+    if (opt->requires_bits & HUNMIN_CFG_REQ_KEYPAD_FEATURE) {
         if (!snap->keypad_feature_present) {
             out->status = HUNMIN_CFG_STATUS_UNAVAILABLE;
             out->reason = HUNMIN_CFG_REASON_FEATURE_ABSENT;
@@ -622,7 +622,7 @@ int hunmin_config_evaluate(int option_id, const hunmin_cfg_snapshot *snap,
     }
 
     /* Layout resolution / write guard. */
-    if (opt->requires & HUNMIN_CFG_REQ_LAYOUT_DATA) {
+    if (opt->requires_bits & HUNMIN_CFG_REQ_LAYOUT_DATA) {
         const int hangul_slot = opt->layout_slot == 1;
         const char *const *list = hangul_slot ? snap->hangul_layouts : snap->latin_layouts;
         const int n = hangul_slot ? snap->hangul_layout_count : snap->latin_layout_count;
@@ -717,7 +717,7 @@ int hunmin_config_evaluate(int option_id, const hunmin_cfg_snapshot *snap,
             return 0;
         }
         /* Codec checks that must be identical on every frontend. */
-        if (opt->requires & HUNMIN_CFG_REQ_COMMIT_CODEC) {
+        if (opt->requires_bits & HUNMIN_CFG_REQ_COMMIT_CODEC) {
             if (strcmp(desired_str, "word") != 0 && strcmp(desired_str, "syllable") != 0) {
                 out->status = HUNMIN_CFG_STATUS_INVALID;
                 out->reason = HUNMIN_CFG_REASON_DOMAIN_INVALID;
@@ -725,7 +725,7 @@ int hunmin_config_evaluate(int option_id, const hunmin_cfg_snapshot *snap,
                 return 0;
             }
         }
-        if (opt->requires & HUNMIN_CFG_REQ_MODIFIER_CODEC) {
+        if (opt->requires_bits & HUNMIN_CFG_REQ_MODIFIER_CODEC) {
             if (!modifier_valid(desired_str)) {
                 out->status = HUNMIN_CFG_STATUS_INVALID;
                 out->reason = HUNMIN_CFG_REASON_KEY_GRAMMAR_INVALID;
@@ -733,7 +733,7 @@ int hunmin_config_evaluate(int option_id, const hunmin_cfg_snapshot *snap,
                 return 0;
             }
         }
-        if (opt->requires & HUNMIN_CFG_REQ_SELECTION_CODEC) {
+        if (opt->requires_bits & HUNMIN_CFG_REQ_SELECTION_CODEC) {
             if (snap->selection_key_conflict) {
                 out->status = HUNMIN_CFG_STATUS_REFUSED;
                 out->reason = HUNMIN_CFG_REASON_KEY_CONFLICT;
@@ -754,7 +754,7 @@ int hunmin_config_evaluate(int option_id, const hunmin_cfg_snapshot *snap,
             } else {
                 set_str(out, desired_str);
             }
-        } else if (!(opt->requires & HUNMIN_CFG_REQ_LAYOUT_DATA)) {
+        } else if (!(opt->requires_bits & HUNMIN_CFG_REQ_LAYOUT_DATA)) {
             set_str(out, desired_str);
         }
         break;
