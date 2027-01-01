@@ -153,14 +153,6 @@ int hunmin_state_toggle_candidates(hunmin_state *s);
 void hunmin_state_flush(hunmin_state *s);
 void hunmin_state_reset(hunmin_state *s);
 
-/* FE23 temporary focus/app switch: preserve this engine/context's layer,
- * BackSpace snapshot history, candidate/selection state and context ring.
- * focus_out clears only the published preedit/candidate presentation so the
- * unfocused client shows no stale composition; focus_in republishes the
- * preserved state on return. */
-void hunmin_state_focus_out(hunmin_state *s);
-void hunmin_state_focus_in(hunmin_state *s);
-
 int hunmin_state_candidates_open(const hunmin_state *s);
 int hunmin_state_candidate_count(const hunmin_state *s);
 /* Commit candidate i (a panel click, not a key): drops the composition the
