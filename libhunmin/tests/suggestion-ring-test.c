@@ -137,6 +137,27 @@ static int capture_sink(void *user, const hunmin_suggestion_record *recs, int n)
     return 0;
 }
 
+typedef struct capture_all {
+    int calls;
+    int n;
+    char oc[16][16];
+    int has_sd[16];
+    uint64_t sd[16];
+} capture_all;
+
+static int capture_all_sink(void *user, const hunmin_suggestion_record *recs,
+                            int n) {
+    capture_all *c = (capture_all *)user;
+    c->calls++;
+    for (int i = 0; i < n && c->n < 16; i++) {
+        snprintf(c->oc[c->n], sizeof c->oc[0], "%s", recs[i].oc);
+        c->has_sd[c->n] = recs[i].has_sd;
+        c->sd[c->n] = recs[i].sd;
+        c->n++;
+    }
+    return 0;
+}
+
 static int reject_second_sink(void *user, const hunmin_suggestion_record *recs,
                               int n) {
     capture *c = (capture *)user;
@@ -1160,19 +1181,19 @@ static void test_stale_pending_startup_reconciliation(void) {
                                       HUNMIN_SUGGESTION_OUTCOME_DISMISSED, 15,
                                       UINT64_MAX, NULL) == 0,
               "new round settles");
-        capture cap;
+        capture_all cap;
         memset(&cap, 0, sizeof cap);
-        hunmin_suggestion_engine_sink sink = {&cap, capture_sink};
+        hunmin_suggestion_engine_sink sink = {&cap, capture_all_sink};
         CHECK(hunmin_suggestion_ingest(fresh, &sink) == 0 && cap.calls == 2 &&
-                  cap.records == 2,
+                  cap.n == 2,
               "reconciled stale round + new round ingest: %d/%d",
-              cap.calls, cap.records);
+              cap.calls, cap.n);
         int saw_unknown = 0, saw_dismissed = 0;
-        for (int i = 0; i < 2; i++) {
-            if (strcmp(cap.last[i].oc, "unknown") == 0 && cap.last[i].has_sd &&
-                cap.last[i].sd == 25)
+        for (int i = 0; i < cap.n; i++) {
+            if (strcmp(cap.oc[i], "unknown") == 0 && cap.has_sd[i] &&
+                cap.sd[i] == 25)
                 saw_unknown = 1;
-            if (strcmp(cap.last[i].oc, "dismissed") == 0) saw_dismissed = 1;
+            if (strcmp(cap.oc[i], "dismissed") == 0) saw_dismissed = 1;
         }
         CHECK(saw_unknown && saw_dismissed, "stale unknown and new dismissed ingested");
         hunmin_suggestion_session_free(fresh);
