@@ -137,10 +137,7 @@ public:
             legacySuggest_ = nullptr;
         }
         hunmin_conversion_free(conv_);
-        if (suggestPic_) {
-            suggestPic_->Release();
-            suggestPic_ = nullptr;
-        }
+        ClearSuggestPic();
     }
 
     bool parked_ = false; /* FE23: this document is parked while another is active */
@@ -748,15 +745,9 @@ public:
         for (int i = 0; i < kMaxShownSuggestions; ++i)
             pendingSeqs_[i] = 0;
         if (pic) {
-            if (suggestPic_)
-                suggestPic_->Release();
-            suggestPic_ = pic;
-            suggestPic_->AddRef();
-        } else if (!suggestPic_) {
-            if (ITfContext *last = backend_->LastCtx()) {
-                suggestPic_ = last;
-                suggestPic_->AddRef();
-            }
+            SetSuggestPic(pic);
+        } else {
+            RevalidateSuggestPic();
         }
 
 #ifdef HUNMIN_SUGGESTION_RECORD
@@ -957,6 +948,9 @@ public:
             parked_ = true;
             SaveLegacyState();
         }
+        /* FE27: a cached context/view pointer belongs to the active view; drop
+         * it while parked so return reconciles against the live context. */
+        ClearSuggestPic();
         /* Keep deferred mixed work: PollMixed stays quiet until resume (the
          * worker may still complete into the owner-ready slot). */
         candWnd_.Hide();
@@ -1072,6 +1066,9 @@ public:
         }
         ClearPendingRecordState();
         HideSuggestionPresentation();
+        /* FE27/ReconcileRestoredContext: the cached view may be the old
+         * same-document context; the next refresh/reconcile binds the live one. */
+        ClearSuggestPic();
         TriggerSuggestionIngest();
     }
 
@@ -1086,7 +1083,7 @@ public:
          * row is a no-op. */
         for (size_t i = 0; i < suggestRows_.size(); ++i) {
             if (suggestRows_[i] == clicked) {
-                ChooseSuggestion(suggestPic_ ? suggestPic_ : backend_->LastCtx(), (int)i);
+                ChooseSuggestion(SuggestPicOrCurrent(), (int)i);
                 return;
             }
         }
@@ -1095,8 +1092,35 @@ public:
 private:
     void ApplyLocalPendingJudgement(ITfContext *pic, int language) {
         if (language < 0) return;
-        ITfContext *ctx = pic ? pic : (suggestPic_ ? suggestPic_ : backend_->LastCtx());
+        ITfContext *ctx = pic ? pic : SuggestPicOrCurrent();
         (void)backend_->ApplyCandidateJudgement(ctx, language);
+    }
+
+    void ClearSuggestPic() {
+        if (suggestPic_) {
+            suggestPic_->Release();
+            suggestPic_ = nullptr;
+        }
+    }
+    void SetSuggestPic(ITfContext *pic) {
+        if (suggestPic_ == pic)
+            return;
+        ClearSuggestPic();
+        if (pic) {
+            suggestPic_ = pic;
+            suggestPic_->AddRef();
+        }
+    }
+    /* The cached suggestion view is valid only while it is the live key
+     * context; a same-document view switch or parked return replaces it. */
+    void RevalidateSuggestPic() {
+        ITfContext *last = backend_ ? backend_->LastCtx() : nullptr;
+        if (suggestPic_ != last)
+            SetSuggestPic(last);
+    }
+    ITfContext *SuggestPicOrCurrent() {
+        RevalidateSuggestPic();
+        return suggestPic_;
     }
 
     /* Host cancel hook: mark the outstanding job cancelled so the worker
@@ -1509,12 +1533,7 @@ private:
         suggestListGeneration_ = epoch;
         suggestRecorded_ = precommitted;
         suggestClickRow_ = 0;
-        if (!suggestPic_) {
-            if (ITfContext *last = backend_->LastCtx()) {
-                suggestPic_ = last;
-                suggestPic_->AddRef();
-            }
-        }
+        RevalidateSuggestPic();
 #ifdef HUNMIN_SUGGESTION_RECORD
         if (precommitted)
             backend_->SyncSuggestionEngine();
@@ -1748,7 +1767,7 @@ private:
                 candWnd_.Hide();
             return;
         }
-        ITfContext *pic = suggestPic_ ? suggestPic_ : backend_->LastCtx();
+        ITfContext *pic = SuggestPicOrCurrent();
         if (!pic || !backend_->Layer()) {
             candWnd_.Hide();
             return;

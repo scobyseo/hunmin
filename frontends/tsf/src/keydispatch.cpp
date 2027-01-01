@@ -1375,8 +1375,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
      * terminating compositions mid-word (or the env said so); the #98
      * native path otherwise stays as is. The doc write is POSTED -
      * never inline in a TSF callback (the measured focus-storm defect). */
-    deliveryRestoreOnly_ = (wParam == VK_BACK);
-    delivery_->Consumed(pic);
+    delivery_->Consumed(pic, wParam == VK_BACK);
     if (wParam == VK_BACK)
         LogHostState(pic, clientId_, composition_, "bs-state", "after-write", ComposeDisplay().size());
     if (pfEat)
