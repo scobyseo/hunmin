@@ -1543,9 +1543,16 @@ class HunminInputMethodService : InputMethodService() {
         active.candidate = candidateLifecycle.snapshotEditor()
         val retain = !active.secure
         if (retain) {
+            // A dead client (force-stop / process death) leaves the connection
+            // object non-null but getTextBeforeCursor() returning null. The
+            // composing region is still in the engine, and it is the tail of
+            // the host text, so use it as the parked fingerprint instead of
+            // leaving the gate "unknown" and restoring across documents.
+            val livePreedit = listOfNotNull(engine?.preedit(), touchEngine?.preedit())
+                .firstOrNull { it.isNotEmpty() }
             active.hostFingerprint = EditorFieldContinuity.fingerprint(
                 currentInputConnection?.getTextBeforeCursor(FieldTextFingerprint.TAIL_CHARS, 0),
-            )
+            ) ?: livePreedit?.let { EditorFieldContinuity.fingerprint(it) }
             active.touchEngine?.parkMixedWork()
         } else {
             // FE23: secure-field reset is explicit teardown, not retention.
