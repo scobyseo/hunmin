@@ -29,12 +29,12 @@
 class NativeDelivery : public Delivery {
 public:
     explicit NativeDelivery(TsfCore &core) : core_(&core) {}
-    void Consumed(ITfContext *pic) override {
+    void Consumed(ITfContext *pic, bool restoreOnly) override {
         core_->CompositionWrite(pic);
         /* FE24 refresh runs once per consumed key AFTER delivery settles
          * (docs/DESIGN-TSF-CANDIDATE.md §3.1); the layer state is updated by
          * then and the composition reflects the delivered text. */
-        core_->OnDeliverySettled(pic);
+        core_->OnDeliverySettled(pic, restoreOnly);
     }
     void Boundary(ITfContext *pic) override { core_->InsertBufferedWord(pic); }
     std::string CandidateAnchor() override {
@@ -83,6 +83,13 @@ public:
 class InterimDelivery : public Delivery {
 public:
     explicit InterimDelivery(TsfCore &core) : core_(&core) {}
+    ~InterimDelivery() override {
+        StopTimer();
+        if (timerWnd_) {
+            DestroyWindow(timerWnd_);
+            timerWnd_ = nullptr;
+        }
+    }
 
     HWND interimHwnd_ = nullptr; /* the edit control (resolved once) */
     unsigned long interimPid_ = 0; /* control identity guard across parked waits */
@@ -98,11 +105,53 @@ public:
     uint64_t pendingCandidateSeq_ = 0;
     enum PendingWrite { kPendingNone, kPendingWrite, kPendingDrain, kPendingCandidateDrain };
     PendingWrite pendingWriteKind_ = kPendingNone;
-    static InterimDelivery *s_writer; /* one TIP instance per thread */
+    bool pendingRestoreOnly_ = false; /* #509: consumed BackSpace restore bit for the pending write */
+    /* FE27 E7: the write timer is owned by this delivery's own hidden window,
+     * never a process-global writer pointer + thread timer id. */
+    HWND timerWnd_ = nullptr;
     static const UINT_PTR kWriteTimerId = 1;
 
-    void Consumed(ITfContext *pic) override {
+    static LRESULT CALLBACK TimerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+        if (msg == WM_TIMER) {
+            auto *self = reinterpret_cast<InterimDelivery *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            if (self)
+                self->Dispatch();
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+    bool EnsureTimerWindow() {
+        if (timerWnd_)
+            return true;
+        HINSTANCE inst = GetModuleHandleW(nullptr);
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof wc;
+        wc.cbWndExtra = sizeof(LONG_PTR);
+        wc.lpfnWndProc = &InterimDelivery::TimerWndProc;
+        wc.hInstance = inst;
+        wc.lpszClassName = L"HunminTsfInterimTimer";
+        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
+            return false;
+        HWND h = CreateWindowExW(0, L"HunminTsfInterimTimer", L"", 0, 0, 0, 0, 0,
+                                 HWND_MESSAGE, nullptr, inst, nullptr);
+        if (!h)
+            return false;
+        SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)this);
+        timerWnd_ = h;
+        return true;
+    }
+    void ArmTimer() {
+        if (EnsureTimerWindow())
+            SetTimer(timerWnd_, kWriteTimerId, 10, nullptr);
+    }
+    void StopTimer() {
+        if (timerWnd_)
+            KillTimer(timerWnd_, kWriteTimerId);
+    }
+
+    void Consumed(ITfContext *pic, bool restoreOnly) override {
         (void)pic;
+        pendingRestoreOnly_ = restoreOnly;
         Post(kPendingWrite);
     }
     void Boundary(ITfContext *pic) override {
@@ -113,8 +162,7 @@ public:
     void ResumePending() override {
         if (pendingWriteKind_ == kPendingNone)
             return;
-        s_writer = this;
-        SetTimer(nullptr, kWriteTimerId, 10, WriteTimerProc);
+        ArmTimer();
     }
     void SaveState(DeliveryState *out) override {
         if (!out)
@@ -132,6 +180,7 @@ public:
         out->pendingCandidateHas = pendingCandidateHas_;
         out->pendingCandidateSeq = pendingCandidateSeq_;
         out->pendingWriteKind = (int)pendingWriteKind_;
+        out->pendingRestoreOnly = pendingRestoreOnly_;
         ClearState();
     }
     void RestoreState(const DeliveryState &in) override {
@@ -149,11 +198,13 @@ public:
         pendingCandidateHas_ = in.pendingCandidateHas;
         pendingCandidateSeq_ = in.pendingCandidateSeq;
         pendingWriteKind_ = (PendingWrite)in.pendingWriteKind;
+        pendingRestoreOnly_ = in.pendingRestoreOnly;
     }
     void ClearState() override {
         if (pendingWriteKind_ != kPendingNone)
-            KillTimer(nullptr, kWriteTimerId);
+            StopTimer();
         pendingWriteKind_ = kPendingNone;
+        pendingRestoreOnly_ = false;
         pendingDeadCopy_.clear();
         pendingReplacement_.clear();
         pendingCandidateText_.clear();
@@ -221,7 +272,7 @@ public:
         pendingCandidateText_.clear();
         pendingCandidateHas_ = false;
         pendingCandidateSeq_ = 0;
-        KillTimer(nullptr, kWriteTimerId);
+        StopTimer();
         hunmin_logger.log("interim candidate drain cancelled: seq=%llu\n", (unsigned long long)seq);
         core_->OnCandidateDrainResult(false, seq);
         return true;
@@ -234,7 +285,7 @@ public:
         pendingCandidateText_.clear();
         pendingCandidateHas_ = false;
         pendingCandidateSeq_ = 0;
-        KillTimer(nullptr, kWriteTimerId);
+        StopTimer();
     }
 
     /* Issue #512 focus-loss cleanup: cancel every pending operation and drop
@@ -246,7 +297,8 @@ public:
         const PendingWrite kind = pendingWriteKind_;
         const uint64_t seq = pendingCandidateSeq_;
         pendingWriteKind_ = kPendingNone;
-        KillTimer(nullptr, kWriteTimerId);
+        pendingRestoreOnly_ = false;
+        StopTimer();
         pendingCandidateText_.clear();
         pendingCandidateHas_ = false;
         pendingCandidateSeq_ = 0;
@@ -287,8 +339,9 @@ public:
 
     void Post(PendingWrite kind) {
         pendingWriteKind_ = kind;
-        s_writer = this;
-        SetTimer(nullptr, kWriteTimerId, 10, WriteTimerProc);
+        if (kind != kPendingWrite)
+            pendingRestoreOnly_ = false;
+        ArmTimer();
     }
     /* Runs the queued doc write. Called from the timer and from the
      * key events' entry (the mock tests drive it directly - they never
@@ -303,7 +356,7 @@ public:
          * the shell's discard cleanup so stale text never reaches it. */
         if (!core_->DeliveryHasFocus()) {
             if (core_->DeliveryFocusIsTemporaryLoss()) {
-                KillTimer(nullptr, kWriteTimerId);
+                StopTimer();
                 return;
             }
             core_->OnDeliveryFocusLost();
@@ -311,7 +364,7 @@ public:
         }
         PendingWrite kind = pendingWriteKind_;
         pendingWriteKind_ = kPendingNone;
-        KillTimer(nullptr, kWriteTimerId);
+        StopTimer();
         if (kind == kPendingWrite)
             InterimWrite();
         else if (kind == kPendingDrain)
@@ -319,11 +372,6 @@ public:
         else if (kind == kPendingCandidateDrain)
             CandidateDrain();
     }
-    static void CALLBACK WriteTimerProc(HWND, UINT, UINT_PTR, DWORD) {
-        if (s_writer)
-            s_writer->Dispatch();
-    }
-
     /* The edit control the writes go through: the key events arrive on
      * the app's input thread, so GetFocus() is it - default-sink
      * contexts refuse IID_ITfContextOwner (measured). */
@@ -419,8 +467,11 @@ public:
         if (!pre.empty() || preLen_ > 0)
             ReplaceSpan(hwnd, pre);
         /* FE24: refresh/popup/record run after take_word and the span rewrite
-         * (a stale client_prefix would otherwise be used). */
-        core_->OnDeliverySettled(nullptr);
+         * (a stale client_prefix would otherwise be used). The restore-only
+         * bit belongs to THIS parked write, not to whatever key ran last. */
+        const bool restoreOnly = pendingRestoreOnly_;
+        pendingRestoreOnly_ = false;
+        core_->OnDeliverySettled(nullptr, restoreOnly);
     }
 
     /* FE24 candidate replacement drain: replaces the in-flight span with the
@@ -510,8 +561,6 @@ public:
     void EmReplace(HWND hwnd, const wchar_t *t) { SendMessageW(hwnd, EM_REPLACESEL, FALSE, (LPARAM)t); }
     TsfCore *core_;
 };
-
-InterimDelivery *InterimDelivery::s_writer = nullptr;
 
 namespace {
 class NativeDeliveryFactory : public HunminDeliveryFactory {

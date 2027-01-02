@@ -2941,4 +2941,147 @@ TEST_F(SuggestionTest, ParkedDocumentTeardownEndsCompositionAndSettlesPending) {
     }
 }
 
+
+/* FE27/FE23 (#509): a parked interim consumed-BackSpace restore-only marker
+ * belongs to its own pending write, not to service-global state. A normal
+ * pending write in another document must not consume the BackSpace marker,
+ * and the BackSpace document keeps its marker across the switch. */
+TEST_F(SuggestionTest, ParkedInterimRestoreOnlyFlagStaysWithItsOwnPendingWrite) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+    BeginSug("sin3-p2-basic", true);
+    /* Document B: normal consumed key with a posted write left pending. */
+    tsfmock::MockContext *ctxB = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dmB = new tsfmock::MockDocumentMgr(ctxB);
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+    BOOL tEat = FALSE, dEat = FALSE;
+    svc->OnTestKeyDown(ctxB, 'K', 0, &tEat);
+    svc->OnKeyDown(ctxB, 'K', 0, &dEat);
+    Flush();
+    ASSERT_TRUE(Snap().suggestActive);
+    dEat = FALSE;
+    svc->OnTestKeyDown(ctxB, 'F', 0, &tEat);
+    svc->OnKeyDown(ctxB, 'F', 0, &dEat); /* consumed normal key; posted write left pending */
+    ASSERT_TRUE(dEat);
+    BOOL eat = FALSE;
+
+    /* Document A: consumed BackSpace with a posted restore-only write. */
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    TypeSug("kfh");
+    ASSERT_TRUE(Snap().suggestActive);
+    eat = FALSE;
+    Key(VK_BACK, &eat); /* consumed BackSpace; posted write left pending */
+    ASSERT_TRUE(eat);
+
+    /* Return to B without flushing either document: B's normal write settles
+     * and must write its own pending round (restore-only false). */
+    const uint64_t seqBeforeB = [&] {
+        RingView r = ReadRing();
+        return r.ok ? r.header.write_seq : 0ull;
+    }();
+    ASSERT_EQ(tm->SetFocus(dmB), S_OK);
+    svc->OnSetFocus(dmB, nullptr);
+    Flush();
+    RingView rb = ReadRing();
+    ASSERT_TRUE(rb.ok);
+    EXPECT_GT(rb.header.write_seq, seqBeforeB)
+        << "document B's normal settlement consumed document A's restore-only bit";
+    EXPECT_STREQ("pending", Latest(rb).oc)
+        << "document B's normal settlement writes its own pending round";
+
+    /* Return to A: its parked BackSpace write still carries restore-only true,
+     * so the old round settles without writing a new pending round. B's own
+     * pending round belongs to B's owner token and must stay untouched
+     * (FE25 2027-01-01 owner-scoped rounds). */
+    const uint64_t seqBeforeA = rb.header.write_seq;
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    svc->OnSetFocus(dm, nullptr);
+    Flush();
+    RingView ra = ReadRing();
+    ASSERT_TRUE(ra.ok);
+    EXPECT_EQ(ra.header.write_seq, seqBeforeA)
+        << "document A's parked BackSpace lost its own restore-only bit";
+    EXPECT_STREQ("pending", Latest(ra).oc)
+        << "returning to A must not settle B's owner-scoped pending round";
+
+    tm->SetFocus(nullptr);
+    dmB->Release();
+    ctxB->Release();
+    Teardown();
+#else
+    GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
+#endif
+}
+
+/* FE23 2027-01-01 amendment (implicit teardown): retention-cap eviction must
+ * discard the evicted document's parked composition/word instead of
+ * force-committing it into a context that may be dead, while settling its open
+ * FE25 round as UNKNOWN. The retained map holds eight documents. */
+TEST_F(SuggestionTest, LruEvictionDiscardsEvictedWordAndSettlesRoundUnknown) {
+    BeginSug("sin3-p2-basic");
+    TypeSug("kf"); /* 가 composing + suggestion round pending */
+    ASSERT_TRUE(Snap().suggestActive);
+    ASSERT_FALSE(ctx->doc.empty()) << "fixture: the native composition is in the document";
+    const int endsBefore = ctx->compositionEnds;
+#ifdef HUNMIN_SUGGESTION_RECORD
+    ASSERT_FALSE(ReadRing().records.empty());
+#endif
+    std::vector<tsfmock::MockContext *> parkedCtx;
+    std::vector<tsfmock::MockDocumentMgr *> parkedDm;
+    for (int i = 0; i < 9; ++i) {
+        tsfmock::MockContext *c = new tsfmock::MockContext();
+        tsfmock::MockDocumentMgr *d = new tsfmock::MockDocumentMgr(c);
+        parkedCtx.push_back(c);
+        parkedDm.push_back(d);
+        ASSERT_EQ(tm->SetFocus(d), S_OK);
+        svc->OnSetFocus(d, nullptr);
+    }
+    /* Nine switches park doc1..doc8 and evict the oldest parked doc0. */
+    EXPECT_EQ(ctx->compositionEnds, endsBefore + 1) << "evicted composition ended";
+    EXPECT_FALSE(ctx->compositionActive);
+    EXPECT_TRUE(ctx->doc.empty()) << "evicted document's word discarded, not force-committed";
+    EXPECT_TRUE(ctx->insertions.empty()) << "no force-commit insertion into the evicted document";
+#ifdef HUNMIN_SUGGESTION_RECORD
+    RingView r = ReadRing();
+    ASSERT_TRUE(r.ok);
+    const auto latest = LatestRound(r);
+    ASSERT_FALSE(latest.empty());
+    for (const auto &rec : latest)
+        EXPECT_STREQ("unknown", rec.oc) << "evicted document's open round settles UNKNOWN";
+#endif
+    tm->SetFocus(nullptr);
+    for (auto *d : parkedDm)
+        d->Release();
+    for (auto *c : parkedCtx)
+        c->Release();
+    Teardown();
+}
+
+/* FE27: a same-document view switch reconciles the cached suggestion context
+ * (suggestPic_) instead of anchoring the restored suggestion view to the old
+ * top context. */
+TEST_F(SuggestionTest, SameDocumentViewSwitchRebindsSuggestionContext) {
+    BeginSug("sin3-p2-basic", true);
+    TypeSug("k");
+    ASSERT_TRUE(Snap().suggestActive);
+    tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
+    ctx2->docMgr = ctx->docMgr; /* same document, another top context/view */
+    svc->SettleOldDocumentNotes(ctx2);
+    EXPECT_FALSE(Snap().suggestActive);
+    const int oldSessions = ctx->sessionCount;
+    const int newSessions = ctx2->sessionCount;
+    BOOL t = FALSE, d = FALSE;
+    svc->OnTestKeyDown(ctx2, 'K', 0, &t);
+    svc->OnKeyDown(ctx2, 'K', 0, &d);
+    Flush();
+    ASSERT_TRUE(Snap().suggestActive);
+    EXPECT_EQ(ctx->sessionCount, oldSessions)
+        << "the old view received no caret/window session after reconciliation";
+    EXPECT_GT(ctx2->sessionCount, newSessions)
+        << "the suggestion window anchors to the reconciled view";
+    ctx2->Release();
+    Teardown();
+}
+
 } /* namespace */

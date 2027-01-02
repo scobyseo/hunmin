@@ -54,6 +54,14 @@ static void TriggerSuggestionIngest() {}
 static const int kMaxCandidatePageSize = 10;
 static const int kMaxShownSuggestions = 8;
 
+/* FE25 2027-01-01 amendment: each candidate state is its own round owner. */
+static uint64_t NextRecordOwner() {
+    static std::atomic<uint64_t> counter{0};
+    uint64_t v = ++counter;
+    if (v == 0) v = ++counter;
+    return v;
+}
+
 /* The vk set the Hanja candidate window consumes while it is open. */
 static bool hunmin_tsf_candkey_eats_test(unsigned long vk) {
     return vk == VK_RETURN || vk == VK_ESCAPE || vk == VK_PRIOR || vk == VK_NEXT || (vk >= VK_LEFT && vk <= VK_DOWN) || (vk >= '0' && vk <= '9');
@@ -129,21 +137,27 @@ static LRESULT CALLBACK HunminMixedWndProc(HWND hwnd, UINT msg, WPARAM wParam, L
 
 class HunminCandidates : public Candidates {
 public:
-    explicit HunminCandidates(CandBackend &backend) : backend_(&backend) {}
+    explicit HunminCandidates(CandBackend &backend)
+        : backend_(&backend), recordOwner_(NextRecordOwner()) {}
     ~HunminCandidates() override {
         StopMixed();
+        if (pendingRound_) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+            if (hunmin_suggestion_frontend_session())
+                SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
+#endif
+            ClearPendingRecordState();
+        }
         if (legacySuggest_) {
             hunmin_suggest_state_free(legacySuggest_);
             legacySuggest_ = nullptr;
         }
         hunmin_conversion_free(conv_);
-        if (suggestPic_) {
-            suggestPic_->Release();
-            suggestPic_ = nullptr;
-        }
+        ClearSuggestPic();
     }
 
     bool parked_ = false; /* FE23: this document is parked while another is active */
+    uint64_t recordOwner_ = 0; /* FE25 owner-scoped pending round identity */
     hunmin_suggest_state *legacySuggest_ = nullptr;
 
     /* --- Hanja flow state (existing; Hanja only) --- */
@@ -518,7 +532,7 @@ public:
                 /* FE24 2026-12-27 (#514): out.commit's delivery space is not
                  * FE25 text. Settle the selected round kept with no final-word
                  * classification, as Android's tap and the common frontends do. */
-                (void)hunmin_suggestion_session_round_boundary_at_v2(session, NULL, endUs);
+                (void)hunmin_suggestion_round_boundary_at_v2_owner(session, recordOwner_, suggestOid_, NULL, endUs);
             }
             /* Settlement precedes the mode switch; the value comes from the
              * local drain, never another engine read. */
@@ -569,7 +583,7 @@ public:
                 /* Queued interim acceptance settles kept only NOW at its drain
                  * boundary. */
                 const uint64_t endUs = hunmin_session_now_us(nullptr);
-                (void)hunmin_suggestion_session_round_boundary_at_v2(session, NULL, endUs);
+                (void)hunmin_suggestion_round_boundary_at_v2_owner(session, recordOwner_, suggestOid_, NULL, endUs);
             }
             ApplyLocalPendingJudgement(nullptr, localLang);
         } else {
@@ -748,15 +762,9 @@ public:
         for (int i = 0; i < kMaxShownSuggestions; ++i)
             pendingSeqs_[i] = 0;
         if (pic) {
-            if (suggestPic_)
-                suggestPic_->Release();
-            suggestPic_ = pic;
-            suggestPic_->AddRef();
-        } else if (!suggestPic_) {
-            if (ITfContext *last = backend_->LastCtx()) {
-                suggestPic_ = last;
-                suggestPic_->AddRef();
-            }
+            SetSuggestPic(pic);
+        } else {
+            RevalidateSuggestPic();
         }
 
 #ifdef HUNMIN_SUGGESTION_RECORD
@@ -881,7 +889,8 @@ public:
                 in2.cv = HUNMIN_CANDIDATE_CONFIDENCE_FORMULA;
                 in2.mc = "none";
                 hunmin_suggestion_write_result wr{};
-                const int rc = hunmin_suggestion_write_at_v2(session, &in2, suggestionUs, wallMs, &wr);
+                const int rc = hunmin_suggestion_write_at_v2_owner(
+                    session, recordOwner_, &in2, suggestionUs, wallMs, &wr);
                 if (rc == 0 && wr.rc == 0 && wr.seq > 0) {
                     pendingSeqs_[row] = wr.seq;
                     wroteAny = true;
@@ -957,6 +966,9 @@ public:
             parked_ = true;
             SaveLegacyState();
         }
+        /* FE27: a cached context/view pointer belongs to the active view; drop
+         * it while parked so return reconciles against the live context. */
+        ClearSuggestPic();
         /* Keep deferred mixed work: PollMixed stays quiet until resume (the
          * worker may still complete into the owner-ready slot). */
         candWnd_.Hide();
@@ -1072,6 +1084,9 @@ public:
         }
         ClearPendingRecordState();
         HideSuggestionPresentation();
+        /* FE27/ReconcileRestoredContext: the cached view may be the old
+         * same-document context; the next refresh/reconcile binds the live one. */
+        ClearSuggestPic();
         TriggerSuggestionIngest();
     }
 
@@ -1086,7 +1101,7 @@ public:
          * row is a no-op. */
         for (size_t i = 0; i < suggestRows_.size(); ++i) {
             if (suggestRows_[i] == clicked) {
-                ChooseSuggestion(suggestPic_ ? suggestPic_ : backend_->LastCtx(), (int)i);
+                ChooseSuggestion(SuggestPicOrCurrent(), (int)i);
                 return;
             }
         }
@@ -1095,8 +1110,35 @@ public:
 private:
     void ApplyLocalPendingJudgement(ITfContext *pic, int language) {
         if (language < 0) return;
-        ITfContext *ctx = pic ? pic : (suggestPic_ ? suggestPic_ : backend_->LastCtx());
+        ITfContext *ctx = pic ? pic : SuggestPicOrCurrent();
         (void)backend_->ApplyCandidateJudgement(ctx, language);
+    }
+
+    void ClearSuggestPic() {
+        if (suggestPic_) {
+            suggestPic_->Release();
+            suggestPic_ = nullptr;
+        }
+    }
+    void SetSuggestPic(ITfContext *pic) {
+        if (suggestPic_ == pic)
+            return;
+        ClearSuggestPic();
+        if (pic) {
+            suggestPic_ = pic;
+            suggestPic_->AddRef();
+        }
+    }
+    /* The cached suggestion view is valid only while it is the live key
+     * context; a same-document view switch or parked return replaces it. */
+    void RevalidateSuggestPic() {
+        ITfContext *last = backend_ ? backend_->LastCtx() : nullptr;
+        if (suggestPic_ != last)
+            SetSuggestPic(last);
+    }
+    ITfContext *SuggestPicOrCurrent() {
+        RevalidateSuggestPic();
+        return suggestPic_;
     }
 
     /* Host cancel hook: mark the outstanding job cancelled so the worker
@@ -1446,9 +1488,9 @@ private:
                 } else {
                     hunmin_suggestion_round_handle h;
                     memset(&h, 0, sizeof h);
-                    if (hunmin_suggestion_write_round_at_v2(
-                            session, inputs.data(), shown, suggestionUs,
-                            handleWallMs, &h) != 0 || h.nseq < 1) {
+                    if (hunmin_suggestion_write_round_at_v2_owner(
+                            session, recordOwner_, inputs.data(), shown,
+                            suggestionUs, handleWallMs, &h) != 0 || h.nseq < 1) {
                         abortPublish = true;
                     } else {
                         suggestOid_ = h.sid;
@@ -1509,12 +1551,7 @@ private:
         suggestListGeneration_ = epoch;
         suggestRecorded_ = precommitted;
         suggestClickRow_ = 0;
-        if (!suggestPic_) {
-            if (ITfContext *last = backend_->LastCtx()) {
-                suggestPic_ = last;
-                suggestPic_->AddRef();
-            }
-        }
+        RevalidateSuggestPic();
 #ifdef HUNMIN_SUGGESTION_RECORD
         if (precommitted)
             backend_->SyncSuggestionEngine();
@@ -1715,7 +1752,9 @@ private:
         if (pendingRound_) {
             hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
             if (session)
-                (void)hunmin_suggestion_session_round_boundary_at_v2(session, finalWordPrecomposed.c_str(), hunmin_session_now_us(nullptr));
+                (void)hunmin_suggestion_round_boundary_at_v2_owner(
+                    session, recordOwner_, suggestOid_, finalWordPrecomposed.c_str(),
+                    hunmin_session_now_us(nullptr));
         }
 #else
         (void)finalWordPrecomposed;
@@ -1748,7 +1787,7 @@ private:
                 candWnd_.Hide();
             return;
         }
-        ITfContext *pic = suggestPic_ ? suggestPic_ : backend_->LastCtx();
+        ITfContext *pic = SuggestPicOrCurrent();
         if (!pic || !backend_->Layer()) {
             candWnd_.Hide();
             return;
