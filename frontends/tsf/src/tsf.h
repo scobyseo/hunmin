@@ -159,8 +159,11 @@ struct TsfCore {
      * (empty is accepted-now cleanup). */
     virtual bool ApplyCandidateText(ITfContext *pic, const std::wstring &text) = 0;
     /* FE24: a consumed key's delivery settled (native: after the composition
-     * write; interim: inside the posted InterimWrite after take_word). */
-    virtual void OnDeliverySettled(ITfContext *pic) = 0;
+     * write; interim: inside the posted InterimWrite after take_word).
+     * restoreOnly is delivered with the settling key (FE25 #509) instead of
+     * living in service-global state, so a parked pending write keeps its own
+     * bit across a document switch. */
+    virtual void OnDeliverySettled(ITfContext *pic, bool restoreOnly = false) = 0;
     /* FE24: the posted interim candidate drain completed (accepted-now true,
      * refused false) for the selected round seq. */
     virtual void OnCandidateDrainResult(bool accepted, uint64_t seq) = 0;
@@ -204,6 +207,9 @@ struct DeliveryState {
     bool pendingCandidateHas = false;
     uint64_t pendingCandidateSeq = 0;
     int pendingWriteKind = 0;
+    /* #509/FE27: the parked consumed BackSpace's restore-only settlement bit
+     * travels with its own pending write, never as service-global state. */
+    bool pendingRestoreOnly = false;
 };
 
 /* The mode-delivery seam (issue #119). The COMMON key handling classifies
@@ -224,8 +230,9 @@ struct DeliveryState {
 struct Delivery {
     virtual ~Delivery() = default;
     /* The engine consumed a key (or a host termination fused the word):
-     * the word state moved, the document must follow. */
-    virtual void Consumed(ITfContext *pic) = 0;
+     * the word state moved, the document must follow. restoreOnly marks a
+     * consumed BackSpace restore (#509) for this key's settlement only. */
+    virtual void Consumed(ITfContext *pic, bool restoreOnly) = 0;
     /* A word boundary: declined key, mode toggle, chord, passage key. */
     virtual void Boundary(ITfContext *pic) = 0;
     /* The Hanja candidate lookup anchor. */
@@ -557,7 +564,7 @@ public:
     void CompositionWrite(ITfContext *pic) override;
     void InsertBufferedWord(ITfContext *pic) override;
     bool ApplyCandidateText(ITfContext *pic, const std::wstring &text) override;
-    void OnDeliverySettled(ITfContext *pic) override;
+    void OnDeliverySettled(ITfContext *pic, bool restoreOnly = false) override;
     void OnCandidateDrainResult(bool accepted, uint64_t seq) override;
     bool DeliveryHasFocus() override;
     bool DeliveryFocusIsTemporaryLoss() override;
@@ -676,8 +683,10 @@ private:
     void CreateFreshDocState(ITfContext *pic, ITfDocumentMgr *docMgr, bool mode);
     std::unique_ptr<DocState> TakeRetainedDoc(ITfDocumentMgr *docMgr);
     void ExchangeActiveDoc(DocState &state);
-    void DisposeActiveDocument(bool configApply, bool keepCandidates = false);
-    void DisposeDocState(std::unique_ptr<DocState> state, bool configApply);
+    void DisposeActiveDocument(bool configApply, bool keepCandidates = false,
+                               bool discardComposition = false);
+    void DisposeDocState(std::unique_ptr<DocState> state, bool configApply,
+                         bool discardComposition = false);
     void DisposeRetainedDocs(bool configApply = false);
     void ReconcileRestoredContext(ITfContext *pic);
     void SwitchDocumentContext(ITfContext *pic);
@@ -791,8 +800,6 @@ private:
     /* Issue #420: ITfKeyEventSink::OnSetFocus(FALSE) clears this; TRUE sets
      * it. A key arriving while it is clear passes through untouched. */
     bool keyFocus_ = true;
-    /* #509: the settled delivery belongs to a consumed BackSpace restore. */
-    bool deliveryRestoreOnly_ = false;
     hunmin_editor_hint editorHint_ = HUNMIN_EDITOR_HINT_NONE;
 
     /* Native composition preedit (issue #98): the ITfComposition the
