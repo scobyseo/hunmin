@@ -65,8 +65,10 @@ internal class SuggestionCommandQueue(
     ) {
         if (handle.failed) { failedCommands++; return }
         for ((i, inp) in inputs.withIndex()) {
+            /* FE25 owner-scoped round: one handle/round token per owner, so
+             * another editor's pending round is never implicitly settled. */
             val r = writer.write(inp.copy(sid = handle.sid, rk = i, on = inputs.size),
-                handle.suggestionUs, wallMs)
+                handle.suggestionUs, wallMs, owner = handle.sid)
             if (!r.ok || r.seq == 0uL || r.epoch != handle.epoch || r.epoch != epoch) {
                 handle.failed = true
                 failedCommands++
@@ -171,7 +173,8 @@ internal class SuggestionCommandQueue(
         if (!localEnabled) return false
         val epoch = serviceEpoch
         submit(Cmd(epoch, null, {
-            if (handleUsable(handle, epoch)) writer.roundBoundary(finalWord, eventUs)
+            if (handleUsable(handle, epoch))
+                writer.roundBoundary(finalWord, eventUs, handle.sid)
             else failedCommands++
         }))
         return true
@@ -261,7 +264,7 @@ internal class SuggestionCommandQueue(
     fun finishInput(eventUs: ULong) {
         val epoch = serviceEpoch
         submit(Cmd(epoch, null, {
-            writer.roundBoundary(null, eventUs)
+            writer.finishInput(eventUs)
             writer.ingest(writer.ingestSink)
         }))
     }
@@ -283,7 +286,7 @@ internal class SuggestionCommandQueue(
                 if (seq <= 0L) failedCommands++
                 else {
                     writer.select(seq.toULong(), null, tapUs)
-                    writer.roundBoundary(null, tapUs)
+                    writer.roundBoundary(null, tapUs, handle.sid)
                 }
             } else failedCommands++
         }))

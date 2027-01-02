@@ -108,6 +108,7 @@ internal data class SuggestionRecord(
 internal class SuggestionRecordWriter(
     private val dir: File?,
     var enabled: Boolean = false,
+    private val lockTimeoutMs: Int = 500,
 ) {
     companion object {
         const val SCHEMA_VERSION = 1
@@ -123,6 +124,7 @@ internal class SuggestionRecordWriter(
         const val LEGACY_SCHEMA = 1
         const val LEGACY_SLOT_COUNT = 512
         const val LEGACY_FILE_BYTES = 524544
+        const val MAX_PENDING_ROUNDS = 8
         const val GM_BITS = 0x0003
         const val MAX_AGE_MS = 3_600_000UL
         const val KEY_BYTES = 32
@@ -814,8 +816,36 @@ internal class SuggestionRecordWriter(
     private data class PendingSuggestion(
         val seq: ULong, val suggestionUs: ULong, var selected: Boolean = false, var sd: ULong = 0uL,
     )
-    private val pending = ArrayList<PendingSuggestion>()
-    private var pendingSid: ULong? = null
+    /* FE25 2027-01-01 amendment: pending rounds are owner-scoped. Each owner
+     * (frontend editor/context/round handle) holds at most one open round;
+     * concurrent owners are bounded and never settle or merge each other. */
+    private class PendingRound(
+        val owner: ULong,
+        var sid: ULong,
+        val entries: ArrayList<PendingSuggestion> = ArrayList(),
+    )
+    private val pendingRounds = ArrayList<PendingRound>()
+
+    private fun findPendingRound(owner: ULong): PendingRound? =
+        pendingRounds.firstOrNull { it.owner == owner }
+
+    private fun findPendingRoundBySid(sid: ULong): PendingRound? =
+        pendingRounds.firstOrNull { it.sid == sid }
+
+    private fun findPendingRoundBySeq(seq: ULong): PendingRound? =
+        pendingRounds.firstOrNull { r -> r.entries.any { it.seq == seq } }
+
+    private fun allPendingEntries(): List<PendingSuggestion> =
+        pendingRounds.flatMap { it.entries.toList() }
+
+    private fun clearAllPending() {
+        pendingRounds.clear()
+    }
+    private var lastSessionId: String? = null
+    private var startupReconciled = false
+    /* Wall-clock ms at writer creation, used only for the same-second process
+     * restart fallback in stale-pending detection (FE27 E9); never a duration. */
+    private val writerStartedWallMs: ULong = System.currentTimeMillis().toULong()
     internal var ingestSink: SuggestionIngestSink? = null
 
     fun setSink(sink: SuggestionIngestSink?) { ingestSink = sink }
@@ -837,7 +867,7 @@ internal class SuggestionRecordWriter(
 
     fun shutdown(eventUs: ULong) {
         if (enabled && !newerSchema) {
-            val copy = pending.toList()
+            val copy = allPendingEntries()
             val wasSecure = secureActive
             secureActive = false
             for (p in copy) {
@@ -847,7 +877,7 @@ internal class SuggestionRecordWriter(
                 if (p.selected) settle(p.seq, "unknown", dt, p.sd, null)
                 else settle(p.seq, "unknown", dt, null, null)
             }
-            pending.clear(); pendingSid = null
+            clearAllPending()
             secureActive = wasSecure
             ingestSink?.let { ingest(it) }
         }
@@ -855,7 +885,7 @@ internal class SuggestionRecordWriter(
         vault.retire()
         keyId?.let { zeroize(it) }
         keyId = null
-        pending.clear(); pendingSid = null
+        clearAllPending()
         ingestSink = null
     }
 
@@ -869,14 +899,16 @@ internal class SuggestionRecordWriter(
         return if (d.isDirectory) d else null
     }
 
-    private fun withLock(exclusive: Boolean, timeoutMs: Int = 500, body: () -> Unit): Boolean {
+    private fun withLock(exclusive: Boolean, timeoutMs: Int = lockTimeoutMs, body: () -> Unit): Boolean {
         val d = ensureDir() ?: return false
         val lockFile = File(d, LOCK_FILE)
         var raf: RandomAccessFile? = null
         var lock: FileLock? = null
         try {
             raf = RandomAccessFile(lockFile, "rw")
-            val deadline = System.currentTimeMillis() + timeoutMs
+            /* Monotonic deadline (E11): a wall-clock sleep/NTP jump must not
+             * lengthen or shorten the lock wait. */
+            val deadlineNanos = System.nanoTime() + timeoutMs.toLong() * 1_000_000L
             while (lock == null) {
                 try {
                     lock = raf.channel.tryLock(0L, Long.MAX_VALUE, !exclusive)
@@ -884,7 +916,7 @@ internal class SuggestionRecordWriter(
                     lock = null
                 }
                 if (lock == null) {
-                    if (System.currentTimeMillis() >= deadline) {
+                    if (System.nanoTime() >= deadlineNanos) {
                         skippedLocked++
                         return false
                     }
@@ -1180,17 +1212,128 @@ internal class SuggestionRecordWriter(
     private fun sessionStarted(): String = try { TraceSession.begin() } catch (e: Exception) { "" }
     private fun wallMs(): ULong = System.currentTimeMillis().toULong()
 
+    /* FE27 E9: a pending row not owned by this writer's in-memory pending set
+     * and carrying another session id (or a same-second process restart) is a
+     * dead/previous session's row. Expired rows stay for the expiry walk so
+     * dropped_expired keeps its documented basis. */
+    private fun isStalePending(
+        rec: SuggestionRecord, currentSession: String, effectiveNow: ULong,
+    ): Boolean {
+        if (rec.oc != "pending") return false
+        if (findPendingRoundBySeq(rec.seq) != null) return false
+        if (effectiveNow >= rec.wt && effectiveNow - rec.wt > MAX_AGE_MS) return false
+        if (rec.s != currentSession) return true
+        val proc = sessionStarted()
+        if (proc.isNotEmpty() && currentSession == proc && rec.s == proc &&
+            rec.wt < writerStartedWallMs) return true
+        return false
+    }
+
+    /* Settle stale pending rows as unknown (sd preserved for a selected carrier,
+     * unselected siblings of that carrier as not-chosen) so a recovered round
+     * stays ingest-valid and never blocks later rounds. */
+    private fun reconcileStalePendingLocked(
+        raf: RandomAccessFile, h: Header, kid: ByteArray,
+        currentSession: String, effectiveNow: ULong,
+    ) {
+        var cursor = h.ingestSeq + 1uL
+        while (cursor <= h.writeSeq) {
+            val idx = ((cursor - 1uL) % SLOT_COUNT.toULong()).toInt()
+            val slot = ByteArray(SLOT_BYTES)
+            readAt(raf, 256L + idx.toLong() * SLOT_BYTES, slot)
+            val (st, first) = decodeSlot(slot, idx, kid)
+            if (st != 1 || first == null || first.seq != cursor || first.oc != "pending") {
+                cursor += 1uL
+                continue
+            }
+            if (first.rk == 0 && first.on in 1..8) {
+                val members = ArrayList<SuggestionRecord>()
+                val memberSeqs = ArrayList<ULong>()
+                var scan = cursor
+                while (scan <= h.writeSeq && members.size < first.on) {
+                    val i2 = ((scan - 1uL) % SLOT_COUNT.toULong()).toInt()
+                    val sl2 = ByteArray(SLOT_BYTES)
+                    readAt(raf, 256L + i2.toLong() * SLOT_BYTES, sl2)
+                    val (st2, m) = decodeSlot(sl2, i2, kid)
+                    if (st2 != 1 || m == null || m.sid != first.sid ||
+                        m.on != first.on || m.rk != members.size || m.v != first.v) break
+                    if (m.shown == 0 || m.oc == "not-shown") break
+                    members.add(m)
+                    memberSeqs.add(scan)
+                    scan += 1uL
+                }
+                val pendingIdx = members.indices.filter { members[it].oc == "pending" }
+                if (pendingIdx.isNotEmpty()) {
+                    val stale = pendingIdx.all {
+                        isStalePending(members[it], currentSession, effectiveNow)
+                    }
+                    if (!stale) {
+                        cursor = memberSeqs.last() + 1uL
+                        continue
+                    }
+                    val carrier = members.firstOrNull { it.sd != null }
+                    for (i in pendingIdx) {
+                        val m = members[i]
+                        val outcome: String
+                        val dt: ULong
+                        if (carrier != null && m.sd == null) {
+                            outcome = "not-chosen"
+                            dt = carrier.sd ?: 0uL
+                        } else {
+                            outcome = "unknown"
+                            dt = ULong.MAX_VALUE
+                        }
+                        val base = m.copy(oc = outcome, dt = dt, sd = m.sd, fh = null)
+                        val upd = if (m.v == 2) base.copy(mc = "none") else base
+                        if (validateRecord(upd) != null)
+                            throw SuggestionFormatException("stale")
+                        val mi = ((memberSeqs[i] - 1uL) % SLOT_COUNT.toULong()).toInt()
+                        writeAt(raf, 256L + mi.toLong() * SLOT_BYTES,
+                            encodeSlot(renderRecord(upd)))
+                    }
+                    cursor = memberSeqs.last() + 1uL
+                    continue
+                }
+                if (members.isNotEmpty()) {
+                    cursor = memberSeqs.last() + 1uL
+                    continue
+                }
+            } else if (isStalePending(first, currentSession, effectiveNow)) {
+                val base = first.copy(oc = "unknown", dt = ULong.MAX_VALUE,
+                    sd = first.sd, fh = null)
+                val upd = if (first.v == 2) base.copy(mc = "none") else base
+                if (validateRecord(upd) != null) throw SuggestionFormatException("stale")
+                writeAt(raf, 256L + idx.toLong() * SLOT_BYTES,
+                    encodeSlot(renderRecord(upd)))
+            }
+            cursor += 1uL
+        }
+    }
+
     class WriteResult(val seq: ULong, val ok: Boolean, val status: Int = 0,
                       val epoch: ULong = 0uL)
 
     fun write(input: SuggestionInput): WriteResult = write(input, curUs(), wallMs())
 
-    fun write(input: SuggestionInput, suggestionUs: ULong, wallMs: ULong): WriteResult {
+    fun write(
+        input: SuggestionInput, suggestionUs: ULong, wallMs: ULong, owner: ULong = 0uL,
+    ): WriteResult {
         if (!enabled || secureActive || newerSchema)
             return WriteResult(0u, false, 0, writerEpoch)
-        if (pending.isNotEmpty() && pendingSid != input.sid) {
-            val brc = implicitBoundary(suggestionUs)
+        val ownerRound = findPendingRound(owner)
+        if (ownerRound != null && ownerRound.sid != input.sid) {
+            val brc = implicitBoundary(suggestionUs, owner)
             if (brc < 0) return WriteResult(0u, false, brc, writerEpoch)
+        }
+        if (findPendingRound(owner) == null) {
+            while (pendingRounds.size >= MAX_PENDING_ROUNDS) {
+                val oldest = pendingRounds.firstOrNull() ?: break
+                val eo = oldest.owner
+                val brc = implicitBoundary(suggestionUs, eo)
+                if (brc < 0) return WriteResult(0u, false, brc, writerEpoch)
+                if (pendingRounds.isNotEmpty() && pendingRounds[0].owner == eo)
+                    pendingRounds.removeAt(0)
+            }
         }
         val d = ensureDir() ?: return WriteResult(0u, false, -1, writerEpoch)
         var result = WriteResult(0u, false, -1, writerEpoch)
@@ -1225,10 +1368,17 @@ internal class SuggestionRecordWriter(
                 if (loaded.first != 0 || loaded.second == null) return@withLock
                 val lr = loaded.second!!
                 val h = lr.header
+                val effectiveSession = input.s ?: sessionStarted()
+                if (!startupReconciled) {
+                    reconcileStalePendingLocked(
+                        raf, h, kid, effectiveSession, maxOf(h.lastWallMs, wallMs),
+                    )
+                    startupReconciled = true
+                }
                 val oc = input.oc ?: if (input.shown != 0) "pending" else "not-shown"
                 if (oc != "pending" && oc != "not-shown") return@withLock
                 val local = input.copy(
-                    seq = h.writeSeq + 1uL, s = input.s ?: sessionStarted(),
+                    seq = h.writeSeq + 1uL, s = effectiveSession,
                     t = suggestionUs / 1000uL, wt = wallMs,
                     dt = if (oc == "pending") ULong.MAX_VALUE else 0uL,
                     sd = null, finalWord = null, oc = oc,
@@ -1272,13 +1422,19 @@ internal class SuggestionRecordWriter(
                 if (h.generation == 0L) h.generation = 1
                 writeHeader(raf, h, newPos)
                 lr.primaryPos = newPos
+                lastSessionId = effectiveSession
                 result = WriteResult(seq, true, 0, writerEpoch)
                 if (oc == "pending") {
-                    if (pendingSid != input.sid) {
-                        pending.clear(); pendingSid = input.sid
+                    var r = findPendingRound(owner)
+                    if (r == null) {
+                        r = PendingRound(owner, input.sid)
+                        pendingRounds.add(r)
+                    } else if (r.sid != input.sid) {
+                        r.sid = input.sid
+                        r.entries.clear()
                     }
-                    if (pending.size < 8)
-                        pending.add(PendingSuggestion(seq, suggestionUs))
+                    if (r.entries.size < 8)
+                        r.entries.add(PendingSuggestion(seq, suggestionUs))
                 }
             } catch (e: Exception) {
                 result = WriteResult(0u, false, -1, writerEpoch)
@@ -1357,6 +1513,18 @@ internal class SuggestionRecordWriter(
         if (handle.failed) return false
         val d = dir ?: return false
         if (!d.isDirectory) return false
+        val roundOwner = findPendingRoundBySeq(handle.seqs[0].toULong())?.owner
+            ?: pendingRounds.firstOrNull { it.sid == handle.sid }?.owner
+            ?: handle.sid
+        if (findPendingRound(roundOwner) == null &&
+            pendingRounds.size >= MAX_PENDING_ROUNDS) {
+            val oldest = pendingRounds.firstOrNull()
+            if (oldest != null) {
+                implicitBoundary(eventUs, oldest.owner)
+                if (pendingRounds.isNotEmpty() && pendingRounds[0].owner == oldest.owner)
+                    pendingRounds.removeAt(0)
+            }
+        }
         var ok = false
         withLock(true) {
             if (!installExistingKeyFromDisk(d)) return@withLock
@@ -1500,12 +1668,17 @@ internal class SuggestionRecordWriter(
                     }
                     moved = true
                     for (i in 0 until nold) forgetPending(handle.seqs[i].toULong())
-                    if (pendingSid != handle.sid) {
-                        pending.clear(); pendingSid = handle.sid
+                    var pr = findPendingRound(roundOwner)
+                    if (pr == null) {
+                        pr = PendingRound(roundOwner, handle.sid)
+                        pendingRounds.add(pr)
+                    } else {
+                        pr.sid = handle.sid
+                        pr.entries.clear()
                     }
                     for (i in 0 until on) {
-                        if (pending.size < 8)
-                            pending.add(PendingSuggestion(newseqs[i], handle.suggestionUs))
+                        if (pr.entries.size < 8)
+                            pr.entries.add(PendingSuggestion(newseqs[i], handle.suggestionUs))
                         handle.seqs[i] = newseqs[i].toLong()
                     }
                     for (i in on until 8) handle.seqs[i] = 0L
@@ -1526,9 +1699,10 @@ internal class SuggestionRecordWriter(
     /* Implicit new-round boundary: selected-uncommitted becomes unknown with
      * sd preserved (never kept); unselected becomes unknown. dt is derived
      * from the new suggestion's explicit suggestionUs for each pending member. */
-    private fun implicitBoundary(eventUs: ULong): Int {
-        if (!enabled || secureActive || newerSchema || pending.isEmpty()) return 0
-        val copy = pending.toList()
+    private fun implicitBoundary(eventUs: ULong, owner: ULong = 0uL): Int {
+        if (!enabled || secureActive || newerSchema) return 0
+        val target = findPendingRound(owner) ?: return 0
+        val copy = target.entries.toList()
         var rc = 0
         for (p in copy) {
             val dt = if (eventUs >= p.suggestionUs) (eventUs - p.suggestionUs) / 1000uL else 0uL
@@ -1536,7 +1710,6 @@ internal class SuggestionRecordWriter(
             val r = settle(p.seq, "unknown", dt, sd, null)
             if (r < 0) rc = r
         }
-        pending.clear(); pendingSid = null
         return rc
     }
 
@@ -1548,8 +1721,13 @@ internal class SuggestionRecordWriter(
     }
 
     private fun forgetPending(seq: ULong) {
-        val it = pending.iterator()
-        while (it.hasNext()) if (it.next().seq == seq) it.remove()
+        val it = pendingRounds.iterator()
+        while (it.hasNext()) {
+            val r = it.next()
+            val ei = r.entries.iterator()
+            while (ei.hasNext()) if (ei.next().seq == seq) ei.remove()
+            if (r.entries.isEmpty()) it.remove()
+        }
     }
 
     fun select(seq: ULong, sdMs: ULong): Int = select(seq, sdMs, curUs())
@@ -1579,19 +1757,26 @@ internal class SuggestionRecordWriter(
                     if (st != 1 || rec == null || rec.seq != seq || rec.oc != "pending" || rec.shown != 1) {
                         rc = 1; return@withLock
                     }
-                    val pend = pending.firstOrNull { it.seq == seq }
+                    val curSession = lastSessionId ?: sessionStarted()
+                    if (isStalePending(rec, curSession, maxOf(h.lastWallMs, wallMs()))) {
+                        rc = 1; return@withLock
+                    }
+                    val targetRound = findPendingRoundBySeq(seq)
+                    val pend = targetRound?.entries?.firstOrNull { it.seq == seq }
                     val suggestionUs = pend?.suggestionUs ?: (rec.t * 1000uL)
                     val effSd = sdMs ?: if (eventUs >= suggestionUs)
                         (eventUs - suggestionUs) / 1000uL else 0uL
                     val updated = rec.copy(sd = effSd)
                     writeAt(raf, off, encodeSlot(renderRecord(updated)))
                     raf.fd.sync()
-                    for (p in pending) {
-                        if (p.seq == seq) { p.selected = true; p.sd = effSd }
-                        else {
-                            val dt = if (eventUs >= p.suggestionUs)
-                                (eventUs - p.suggestionUs) / 1000uL else 0uL
-                            others.add(Pair(p.seq, dt))
+                    if (targetRound != null) {
+                        for (p in targetRound.entries) {
+                            if (p.seq == seq) { p.selected = true; p.sd = effSd }
+                            else {
+                                val dt = if (eventUs >= p.suggestionUs)
+                                    (eventUs - p.suggestionUs) / 1000uL else 0uL
+                                others.add(Pair(p.seq, dt))
+                            }
                         }
                     }
                     rc = 0
@@ -1635,6 +1820,10 @@ internal class SuggestionRecordWriter(
                     readAt(raf, off, slot)
                     val (st, rec) = decodeSlot(slot, index, kid)
                     if (st != 1 || rec == null || rec.seq != seq || rec.oc != "pending") {
+                        rc = 1; return@withLock
+                    }
+                    val curSession = lastSessionId ?: sessionStarted()
+                    if (isStalePending(rec, curSession, maxOf(h.lastWallMs, wallMs()))) {
                         rc = 1; return@withLock
                     }
                     val selected = rec.sd != null
@@ -1717,15 +1906,19 @@ internal class SuggestionRecordWriter(
      * unknown. Wrapper captures one now; timestamped variant reads no clock. */
     fun roundBoundary(finalWord: String?): Int = roundBoundary(finalWord, curUs())
 
-    fun roundBoundary(finalWord: String?, eventUs: ULong): Int {
+    /** Owner/round-scoped boundary (FE25 2027-01-01 amendment): [sid] selects
+     *  one round token; null keeps the legacy owner-0 wrapper used by direct
+     *  writer callers. Other owners' pending rounds are never touched. */
+    fun roundBoundary(finalWord: String?, eventUs: ULong, sid: ULong? = null): Int {
         if (!enabled || secureActive || newerSchema) return 0
-        if (pending.isEmpty()) return 0
+        val target = if (sid != null) (findPendingRoundBySid(sid) ?: return 0)
+                     else (findPendingRound(0uL) ?: return 0)
+        if (target.entries.isEmpty()) return 0
         val d = dir
         val haveKey = d != null && installExistingKeyFromDisk(d)
         val lease = if (haveKey) vault.acquire() else null
         val k = lease?.key
-        val copy = pending.toList()
-        val failed = ArrayList<PendingSuggestion>()
+        val copy = target.entries.toList()
         var rc = 0
         try {
         for (p in copy) {
@@ -1744,27 +1937,32 @@ internal class SuggestionRecordWriter(
                 if (!same) fw = finalWord
             }
             val r = settle(p.seq, oc, dt, sd, fw)
-            if (r < 0) { rc = r; failed.add(p) }
+            if (r < 0) rc = r
         }
-        pending.clear()
-        if (failed.isEmpty()) pendingSid = null
-        else pending.addAll(failed)
+        if (target.entries.isEmpty()) pendingRounds.remove(target)
         return rc
         } finally { vault.release(lease) }
+    }
+
+    /** finishInput settles the most recently opened owner round only (the
+     *  active editor's round); older parked rounds are never cross-settled. */
+    fun finishInput(eventUs: ULong): Int {
+        val active = pendingRounds.lastOrNull() ?: return 0
+        return roundBoundary(null, eventUs, active.sid)
     }
 
     fun setSecureField(value: Boolean) = setSecureField(value, curUs())
 
     fun setSecureField(value: Boolean, eventUs: ULong) {
         if (value && enabled) {
-            val copy = pending.toList()
+            val copy = allPendingEntries()
             for (p in copy) {
                 val dt = if (eventUs >= p.suggestionUs)
                     (eventUs - p.suggestionUs) / 1000uL else 0uL
                 val sd = if (p.selected) p.sd else null
                 settle(p.seq, "unknown", dt, sd, null)
             }
-            pending.clear(); pendingSid = null
+            clearAllPending()
             /* Trigger (6): secure entry ingests earlier settled rounds. */
             ingestSink?.let { ingest(it) }
         }
@@ -1774,14 +1972,14 @@ internal class SuggestionRecordWriter(
     fun setEnabled(value: Boolean, eventUs: ULong) {
         if (value) { enabled = true; return }
         if (!enabled) return
-        val copy = pending.toList()
+        val copy = allPendingEntries()
         for (p in copy) {
             val dt = if (eventUs >= p.suggestionUs)
                 (eventUs - p.suggestionUs) / 1000uL else 0uL
             val sd = if (p.selected) p.sd else null
             settle(p.seq, "unknown", dt, sd, null)
         }
-        pending.clear(); pendingSid = null
+        clearAllPending()
         /* Disable: one ingest/flush while still bound and non-secure, then
          * retire the key (keep files); the wiring frees the native handle. */
         val wasSecure = secureActive
@@ -1847,6 +2045,7 @@ internal class SuggestionRecordWriter(
                     val lr = loaded.second!!
                     val h = lr.header
                     val effectiveNow = maxOf(h.lastWallMs, wallMs())
+                    val curSession = lastSessionId ?: sessionStarted()
                     var changed = effectiveNow != h.lastWallMs
                     h.lastWallMs = effectiveNow
                     var cursor = h.ingestSeq + 1uL
@@ -1953,7 +2152,35 @@ internal class SuggestionRecordWriter(
                             changed = true
                             continue
                         }
-                        if (members.any { it.oc == "pending" }) break
+                        val pendingIdx = members.indices.filter { members[it].oc == "pending" }
+                        if (pendingIdx.isNotEmpty()) {
+                            if (pendingIdx.any {
+                                    !isStalePending(members[it], curSession, effectiveNow)
+                                }) break
+                            val carrier = members.firstOrNull { it.sd != null }
+                            for (i in pendingIdx) {
+                                val m = members[i]
+                                val outcome: String
+                                val dt: ULong
+                                if (carrier != null && m.sd == null) {
+                                    outcome = "not-chosen"
+                                    dt = carrier.sd ?: 0uL
+                                } else {
+                                    outcome = "unknown"
+                                    dt = ULong.MAX_VALUE
+                                }
+                                val base = m.copy(oc = outcome, dt = dt, sd = m.sd, fh = null)
+                                val upd = if (m.v == 2) base.copy(mc = "none") else base
+                                if (validateRecord(upd) != null) {
+                                    rc = SuggestionIngestResult.RETRY
+                                    return@withLock
+                                }
+                                val mi = ((seqs[i] - 1uL) % SLOT_COUNT.toULong()).toInt()
+                                writeAt(raf, 256L + mi.toLong() * SLOT_BYTES,
+                                    encodeSlot(renderRecord(upd)))
+                                members[i] = upd
+                            }
+                        }
                         SuggestionModel.baseModelVersion(members.first().mv)?.let {
                             lastBaseModel = it
                         }
@@ -2033,7 +2260,7 @@ internal class SuggestionRecordWriter(
             vault.retire()
             keyId?.let { zeroize(it) }
             keyId = null
-            pending.clear(); pendingSid = null; newerSchema = false
+            clearAllPending(); newerSchema = false
             return true
         }
         var ok = false
@@ -2053,7 +2280,7 @@ internal class SuggestionRecordWriter(
         vault.retire()
         keyId?.let { zeroize(it) }
         keyId = null
-        pending.clear(); pendingSid = null; newerSchema = false
+        clearAllPending(); newerSchema = false
         return locked && ok
     }
 

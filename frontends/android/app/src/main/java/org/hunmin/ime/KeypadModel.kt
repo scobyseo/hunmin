@@ -1211,4 +1211,16 @@ class KeypadState {
         capsLocked = false
         if (page != Page.TEXT && hangulMode != symbolsEnteredHangul) page = Page.TEXT
     }
+
+    /**
+     * Session switch / reattach reset (FE23): transient page, shift and caps
+     * state belong to the editor that was active, not to the shared keypad
+     * view. A fresh editor starts on the text page with shift released.
+     */
+    fun resetForEditor() {
+        page = Page.TEXT
+        shiftArmed = false
+        capsLocked = false
+        symbolsEnteredHangul = true
+    }
 }

@@ -628,6 +628,24 @@ class KeypadModelTest {
         assertEquals("drifted mode: the return memory would be stale", KeypadState.Page.TEXT, s.page)
     }
 
+    @Test
+    fun `resetForEditor clears the shared keypad transient state`() {
+        val s = KeypadState()
+        s.tapShift()
+        assertTrue(s.shiftArmed)
+        s.capsLock()
+        assertTrue(s.capsLocked)
+        s.enterSymbols(hangulMode = false)
+        assertEquals(KeypadState.Page.SYMBOLS, s.page)
+        s.resetForEditor()
+        assertEquals(KeypadState.Page.TEXT, s.page)
+        assertFalse(s.shiftArmed)
+        assertFalse(s.capsLocked)
+        assertFalse(s.shiftActive)
+        // The return-to-original-mode memory is back to its default true.
+        assertTrue(s.returnToText())
+    }
+
     // ------------------------------------------------------------ KP17 soft surface
 
     @Test

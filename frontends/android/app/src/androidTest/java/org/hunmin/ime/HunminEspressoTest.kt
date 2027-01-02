@@ -69,6 +69,7 @@ import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import org.junit.Assert.assertFalse
+import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -129,6 +130,19 @@ class HunminEspressoTest {
         // assertion does; a suite that assumes the surface instead of proving
         // it reports correct expectations as failures (issue #368).
         requireServedEditor(EDITOR_FIELD)
+    }
+
+    @After
+    fun clearInFlightComposition() {
+        // FE23 (#518): the IME retains this editor's composing session across
+        // a temporary switch, keyed by the EditorInfo surface
+        // (package/fieldId/inputType/imeOptions). `pm clear` in the next
+        // setUp destroys the editor without reporting an explicit teardown to
+        // the service, so an unfinished composition would be restored into the
+        // next test's fresh editor (measured: warm-up '7' read back 'ㅍ7').
+        // A boundary flushes the in-flight word and leaves an empty layer.
+        pressKey(KeyEvent.KEYCODE_SPACE)
+        Thread.sleep(100)
     }
 
     // ------------------------------------------------------------ Compose span

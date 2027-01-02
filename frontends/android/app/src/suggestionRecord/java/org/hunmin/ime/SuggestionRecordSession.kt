@@ -28,7 +28,9 @@ internal class SuggestionRecordSession(
     private var handleModel: String? = null
     private val layers: MutableSet<Long> = Collections.synchronizedSet(HashSet())
 
-    private fun nowMs(): ULong = System.currentTimeMillis().toULong()
+    /* State snapshots anchor decay to wall-clock ms (schema §5), never to a
+     * duration; suggestion timing uses TraceSession monotonic microseconds. */
+    private fun wallMs(): ULong = System.currentTimeMillis().toULong()
     private fun nowUs(): ULong = try {
         TraceSession.nowUs().coerceAtLeast(0L).toULong()
     } catch (_: Exception) { 0UL }
@@ -72,12 +74,12 @@ internal class SuggestionRecordSession(
         override fun finish(): Int {
             val h = ensureHandle(writer.lastBaseModel)
             if (h == 0L) return SuggestionIngestResult.RETRY
-            return SuggestionIngestJni.finish(h, nowMs())
+            return SuggestionIngestJni.finish(h, wallMs())
         }
         override fun flush(): Int {
             val h = ensureHandle(writer.lastBaseModel)
             if (h == 0L) return SuggestionIngestResult.RETRY
-            return SuggestionIngestJni.flushState(h, nowMs())
+            return SuggestionIngestJni.flushState(h, wallMs())
         }
     }
 
