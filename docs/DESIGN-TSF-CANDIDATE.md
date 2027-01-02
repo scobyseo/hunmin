@@ -222,6 +222,17 @@ that clears layer state:
   exchanges until `ResumeFromInactive` actually unparks on focus return. `Close()` cancels the
   process-global legacy list/session even without an allocated conversion, so config reset clears
   legacy state before retained-document disposal and cannot re-capture stale prefix/list state.
+  `DeliveryState` also carries the pending write's #509 restore-only bit with
+  that write (no service-global flag), so a consumed BackSpace parked across a
+  document switch keeps its own settlement bit and the next document's
+  settlement cannot consume it. Retention-cap eviction is implicit teardown:
+  the evicted document's parked composition is ended empty and its word
+  discarded instead of being committed into a possibly-dead context, while its
+  open FE25 round settles `UNKNOWN`. `HunminCandidates` drops its cached
+  suggestion context (`suggestPic_`) on park and context change and revalidates
+  it against `LastCtx()` on refresh, window update and choose. The interim
+  write timer is instance-owned (a per-delivery message-only window), not a
+  process-global writer pointer and thread timer id.
 - **`word_cap` half-flush:** `process_key` returns the flushed half as `out.commit`; the layer
   records it in `client_prefix` and clears the context ring. TSF delivers it, refreshes after
   delivery settles; `choose` replaces only the remaining held span; if nothing is held refresh

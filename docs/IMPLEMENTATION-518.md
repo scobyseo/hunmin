@@ -73,6 +73,10 @@ the SPEC carries only current-state text.
   document's `legacyMode`/host-class classification, and `DeliveryState`. A
   different document gets fresh isolated state; returning restores the parked
   state. The retained map is bounded to `kMaxRetainedDocs = 8` (oldest evicted).
+  Retention-cap eviction is implicit teardown: the evicted document's parked
+  composition is ended empty and its layer word discarded rather than
+  force-committed into a possibly-dead context, and its open FE25 round still
+  settles `UNKNOWN`.
 - Legacy mode and delivery are per document: `RefreshHostClass()` records whether
   the active document's focused control is an EDIT-family window while that
   document is active; `DocState` saves it with `legacyMode`, and
@@ -103,7 +107,9 @@ the SPEC carries only current-state text.
 - Full teardown: `OnUninitDocumentMgr` disposes the matching document only —
   the active document via `DisposeActiveDocument` or one parked document via
   `DisposeDocState`. `DisposeActiveDocument`/`DisposeDocState` end host
-  compositions, settle pending FE25 rounds as `UNKNOWN` preserving `sd`,
+  compositions (explicit teardown commits the buffered word; retention-cap
+  eviction passes `discardComposition` and ends it empty instead), settle
+  pending FE25 rounds as `UNKNOWN` preserving `sd`,
   discard pending interim state and clear delivery state; `DisposeRetainedDocs`
   loops over all parked states on destruction, `Deactivate` and config apply.
   `ApplyConfigStore` calls `ResetActiveForRebuild(true)` to settle pending
@@ -118,8 +124,16 @@ the SPEC carries only current-state text.
 - Returning through a different top context of the same document reconciles
   `lastCtx_` (`ReconcileRestoredContext`): pending work for the old context is
   discarded, the word is captured, and the parked state adopts the new context.
+  `HunminCandidates` clears its cached suggestion view (`suggestPic_`) on park
+  and context change and revalidates it against `LastCtx()` on refresh, window
+  update and choose, so a restored suggestion anchors to the reconciled view.
 - `DeliveryState` saves/restores the HWND along with PID/TID; `ResolveControl`
-  rejects a reused window handle whose PID/TID differs.
+  rejects a reused window handle whose PID/TID differs. It also carries the
+  pending write's #509 restore-only settlement bit, so a consumed BackSpace
+  parked across a document switch neither leaks into another document's
+  settlement nor loses its own bit on return. The interim write timer is owned
+  by a per-delivery hidden message window rather than a process-global writer
+  pointer and thread timer id.
 - Legacy Hanja candidate list/session isolation uses the shared
   `hunmin_suggest_state_save/restore/free` API (see below) for parked
   documents, because `candidate_tables.c` keeps the legacy list/session in one
@@ -141,7 +155,10 @@ the SPEC carries only current-state text.
   active config-apply composition end and queued-drain `mode-switched`
   settlement, mixed classic/modern
   parked-termination isolation, active pending interim cancellation at
-  Deactivate, and the earlier focus/lifecycle cases.
+  Deactivate, parked restore-only settlement-bit isolation across documents
+  (#509/FE23), retention-cap eviction discarding the evicted composition and
+  settling its FE25 round `UNKNOWN`, and same-document view-switch suggestion
+  context reconciliation, and the earlier focus/lifecycle cases.
 
 ### Shared legacy candidate state API
 

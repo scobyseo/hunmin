@@ -412,7 +412,8 @@ void CTextService::ExchangeActiveDoc(DocState &state) {
     std::swap(state.hangulMode, hangulMode_);
 }
 
-void CTextService::DisposeActiveDocument(bool configApply, bool keepCandidates) {
+void CTextService::DisposeActiveDocument(bool configApply, bool keepCandidates,
+                                         bool discardComposition) {
     if (!lastCtx_ && !preedit_ && !cand_ && !composition_)
         return;
 #ifdef HUNMIN_SUGGESTION_RECORD
@@ -425,7 +426,8 @@ void CTextService::DisposeActiveDocument(bool configApply, bool keepCandidates) 
             cand_->SettlePendingModeSwitched();
         else
             cand_->SettlePendingUnknown();
-        cand_->FinishConversion(lastCtx_);
+        if (!discardComposition)
+            cand_->FinishConversion(lastCtx_);
     }
     if (delivery_ && configApply) {
         /* The manual config-switch round outcome was settled above; cancel
@@ -433,9 +435,18 @@ void CTextService::DisposeActiveDocument(bool configApply, bool keepCandidates) 
          * report a refused delivery or overwrite the rebuilt layer. */
         delivery_->DropPendingCandidateDrain();
     }
-    DetachComposition();
-    if (lastCtx_)
-        InsertBufferedWord(lastCtx_); /* commits nothing when the word is empty */
+    if (discardComposition) {
+        /* FE23 implicit teardown (retention-cap eviction): the document may
+         * already be gone. End any host composition EMPTY and drop the layer
+         * word instead of force-committing it into that context. */
+        if (composition_ && compCtx_)
+            CompositionEnd(compCtx_, L"");
+        ComposeReset();
+    } else {
+        DetachComposition();
+        if (lastCtx_)
+            InsertBufferedWord(lastCtx_); /* commits nothing when the word is empty */
+    }
     if (delivery_) {
         delivery_->DiscardPendingState();
         delivery_->ClearState();
@@ -512,7 +523,8 @@ void CTextService::ResetActiveForRebuild(bool configApply) {
     hostInsertPending_ = false;
 }
 
-void CTextService::DisposeDocState(std::unique_ptr<DocState> state, bool configApply) {
+void CTextService::DisposeDocState(std::unique_ptr<DocState> state, bool configApply,
+                                   bool discardComposition) {
     if (!state)
         return;
     const bool hasContent = state->lastCtx || state->preedit || state->cand || state->composition;
@@ -522,7 +534,10 @@ void CTextService::DisposeDocState(std::unique_ptr<DocState> state, bool configA
     DocState savedActive;
     ExchangeActiveDoc(savedActive); // active becomes empty, savedActive holds current active
     ExchangeActiveDoc(*state);      // active becomes target state, state becomes empty
-    DisposeActiveDocument(configApply);
+    /* Disposal settles the document's open FE25 round as UNKNOWN (or
+     * mode-switched on config apply) and, for eviction, discards its
+     * composition instead of committing it into a possibly-dead context. */
+    DisposeActiveDocument(configApply, false, discardComposition);
     if (delivery_)
         delivery_->ClearState();
     ExchangeActiveDoc(savedActive); // restore current active
@@ -707,7 +722,9 @@ void CTextService::SwitchDocumentContext(ITfContext *pic) {
         while (retainedDocs_.size() > kMaxRetainedDocs) {
             std::unique_ptr<DocState> evicted = std::move(retainedDocs_.front());
             retainedDocs_.erase(retainedDocs_.begin());
-            DisposeDocState(std::move(evicted), false);
+            /* FE23 implicit teardown: discard the evicted composition/word,
+             * never force-commit it into a context that may already be dead. */
+            DisposeDocState(std::move(evicted), false, true);
         }
     } else {
         /* No document manager on the old context: it cannot be keyed for a
@@ -1360,12 +1377,10 @@ bool CTextService::UseDelivery(const char *name) {
     return false;
 }
 
-void CTextService::OnDeliverySettled(ITfContext *pic) {
+void CTextService::OnDeliverySettled(ITfContext *pic, bool restoreOnly) {
     if (!cand_)
         return;
     ITfContext *ctx = pic ? pic : lastCtx_;
-    const bool restoreOnly = deliveryRestoreOnly_;
-    deliveryRestoreOnly_ = false;
     cand_->OnKeyDeliverySettled(ctx, restoreOnly);
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyNoteDeliverySettled();

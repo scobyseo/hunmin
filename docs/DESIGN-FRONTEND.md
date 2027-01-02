@@ -871,7 +871,8 @@ Current FE23 mechanism across the frontends (implementation record:
 - **TSF** parks a `DocState` per document manager (`CTextService` in `tsf.cpp`):
   layer, candidate flow, composition/context/text, conversion display, host
   notes, hangul mode, per-document legacy/host-class and delivery mode, and
-  `DeliveryState` (`Delivery::SaveState`). Unfocused keys pass through before any
+  `DeliveryState` (`Delivery::SaveState`, including the pending write's
+  restore-only settlement bit). Unfocused keys pass through before any
   state mutation; temporary focus loss parks candidate presentation/mixed
   publication without discarding work; a different document gets fresh isolated
   state and return restores the parked state. Captured Hanja suggest
@@ -881,7 +882,9 @@ Current FE23 mechanism across the frontends (implementation record:
   focus return); `OnUninitDocumentMgr`, config apply and Deactivate dispose
   active/parked state, end active/parked compositions, cancel pending interim
   delivery and settle pending FE25 rounds (`mode-switched` on config apply,
-  `UNKNOWN` on Deactivate), and the retained map is bounded to eight documents.
+  `UNKNOWN` on Deactivate), and the retained map is bounded to eight documents;
+  retention-cap eviction discards the evicted composition/word instead of
+  committing it into a possibly-dead context.
 - **fcitx5** keeps one `HunminState` per InputContext: `focusSuspend` clears only
   the published preedit/candidate/aux presentation (with `clientPreedit` marked
   `DontCommit` so core does not commit it on focus-out) and `focusResume`
