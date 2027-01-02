@@ -1245,6 +1245,50 @@ int main(void) {
     }
     cleanup_state();
 
+    /* 8d. Two interleaved live contexts (FE25 one owner per round): B's write
+     * and boundary never settle A's open round and A's boundary never touches
+     * B's already-settled round. */
+    fresh_state("ownerinterleave");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l1 = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        hunmin_buffered_preedit *l2 = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost f1, f2;
+        hunmin_candidate_frontend *c1 = make_cf("fcitx5", &f1, l1, 1, 1, 0, 1);
+        hunmin_candidate_frontend *c2 = make_cf("ibus", &f2, l2, 1, 1, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(c1) == 1, "owner prepare ctx1");
+        CHECK(hunmin_candidate_frontend_prepare(c2) == 1, "owner prepare ctx2");
+        type_keys(c1, l1, &f1, "kf");
+        hunmin_suggestion_record rec1;
+        uint64_t seq1 = scan_latest(&rec1);
+        CHECK(seq1 > 0 && strcmp(rec1.oc, "pending") == 0, "owner A pending");
+        type_keys(c2, l2, &f2, "kf");
+        hunmin_suggestion_record rec2;
+        uint64_t seq2 = scan_latest(&rec2);
+        CHECK(seq2 > seq1 && strcmp(rec2.oc, "pending") == 0, "owner B pending");
+        CHECK(read_slot(seq1, &rec1) && strcmp(rec1.oc, "pending") == 0,
+              "owner A not settled by B write, got %s", rec1.oc);
+        const char *other = "\xEB\x8B\xA4\xEB\xA5\xB8"; /* 다른 */
+        hunmin_candidate_frontend_focus_clear(c2, other);
+        CHECK(read_slot(seq2, &rec2) && strcmp(rec2.oc, "retyped") == 0 &&
+                  rec2.has_fh,
+              "owner B settled retyped with B final word, got %s", rec2.oc);
+        CHECK(read_slot(seq1, &rec1) && strcmp(rec1.oc, "pending") == 0,
+              "owner A not mutated by B boundary, got %s", rec1.oc);
+        const char *tw1 = hunmin_buffered_preedit_candidate_typed_word(l1);
+        hunmin_candidate_frontend_focus_clear(c1, tw1);
+        CHECK(read_slot(seq1, &rec1) && strcmp(rec1.oc, "dismissed") == 0 &&
+                  !rec1.has_fh,
+              "owner A settled dismissed against A final word, got %s", rec1.oc);
+        CHECK(read_slot(seq2, &rec2) && strcmp(rec2.oc, "retyped") == 0 &&
+                  rec2.has_fh,
+              "owner B unchanged by A boundary, got %s", rec2.oc);
+        free_cf_layer(c1, l1);
+        free_cf_layer(c2, l2);
+    }
+    cleanup_state();
+
     /* 9. Judged display differs from raw typed word; th hashes raw typed word. */
     fresh_state("judged");
     SETENV("HUNMIN_SUGGESTION_ENABLED", "1");

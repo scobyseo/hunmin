@@ -1548,4 +1548,117 @@ class SuggestionRecordWriterTest {
         assertTrue(rules.contains("-keep class org.hunmin.ime.SuggestionRecord"))
     }
 
+    @Test fun ownerScopedRoundsDoNotCrossSettle() {
+        TraceSession.begin()
+        val dir = tempDir("suggestion-owner")
+        try {
+            val w = SuggestionRecordWriter(dir, true)
+            val wall = System.currentTimeMillis().toULong()
+            val a = w.write(
+                freshInput(sid = 101u).copy(
+                    suggestedWord = "\uC548\uB155", typedWord = "\uC548\uB155",
+                ),
+                1_000_000uL, wall, owner = 11uL,
+            )
+            val b = w.write(
+                freshInput(sid = 202u).copy(
+                    suggestedWord = "\uAC00\uB098", typedWord = "\uAC00\uB098",
+                ),
+                2_000_000uL, wall, owner = 22uL,
+            )
+            assertTrue(a.ok && b.ok)
+            assertEquals("pending", w.readSlotForTest(a.seq)!!.oc)
+            assertEquals("pending", w.readSlotForTest(b.seq)!!.oc)
+            assertEquals(0, w.roundBoundary("\uAC00\uB098", 2_500_000uL, 202uL))
+            val rb = w.readSlotForTest(b.seq)!!
+            assertEquals("dismissed", rb.oc)
+            assertNull(rb.fh)
+            assertEquals("pending", w.readSlotForTest(a.seq)!!.oc)
+            // Unknown round token settles nothing (never another owner's round).
+            assertEquals(0, w.roundBoundary("\uAC00\uB098", 2_600_000uL, 999uL))
+            assertEquals("pending", w.readSlotForTest(a.seq)!!.oc)
+            assertEquals(0, w.roundBoundary("\uB2E4\uB978", 3_000_000uL, 101uL))
+            val ra = w.readSlotForTest(a.seq)!!
+            assertEquals("retyped", ra.oc)
+            assertNotNull(ra.fh)
+            assertEquals("dismissed", w.readSlotForTest(b.seq)!!.oc)
+            val rounds = ArrayList<List<SuggestionRecord>>()
+            assertEquals(0, w.ingest { recs -> rounds.add(recs); true })
+            assertEquals(2, rounds.size)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun selectSettlesOnlySameOwnerRoundMembers() {
+        TraceSession.begin()
+        val dir = tempDir("suggestion-owner-select")
+        try {
+            val w = SuggestionRecordWriter(dir, true)
+            val wall = System.currentTimeMillis().toULong()
+            val a0 = w.write(
+                freshInput(sid = 303u, rk = 0, on = 2).copy(
+                    suggestedWord = "\uC548\uB155", typedWord = "\uC548\uB155",
+                ),
+                1_000_000uL, wall, owner = 33uL,
+            )
+            val a1 = w.write(
+                freshInput(sid = 303u, rk = 1, on = 2).copy(
+                    suggestedWord = "\uC548\uB155", typedWord = "\uC548\uB155",
+                ),
+                1_000_000uL, wall, owner = 33uL,
+            )
+            val c = w.write(
+                freshInput(sid = 404u).copy(
+                    suggestedWord = "\uAC00\uB098", typedWord = "\uAC00\uB098",
+                ),
+                2_000_000uL, wall, owner = 44uL,
+            )
+            assertTrue(a0.ok && a1.ok && c.ok)
+            assertEquals(0, w.select(a0.seq, 50uL, 1_300_000uL))
+            assertEquals("not-chosen", w.readSlotForTest(a1.seq)!!.oc)
+            assertEquals("pending", w.readSlotForTest(c.seq)!!.oc)
+            assertEquals(0, w.settle(a0.seq, "kept", 300uL, 50uL, null))
+            assertEquals("pending", w.readSlotForTest(c.seq)!!.oc)
+            assertEquals(0, w.roundBoundary("\uAC00\uB098", 2_600_000uL, 404uL))
+            assertEquals("dismissed", w.readSlotForTest(c.seq)!!.oc)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun queueBoundarySettlesOwnHandleOnly() {
+        TraceSession.begin()
+        val dir = tempDir("suggestion-queue-owner")
+        try {
+            val manual = ManualExecutor()
+            val w = SuggestionRecordWriter(dir, true)
+            val q = SuggestionCommandQueue(w, manual)
+            val hA = q.suggestionRound(
+                1uL, 1_000_000uL, 1_797_768_000_000uL, listOf(completionInput(1uL)),
+            )
+            val hB = q.suggestionRound(
+                2uL, 2_000_000uL, 1_797_768_001_000uL, listOf(completionInput(2uL)),
+            )
+            assertNotNull(hA)
+            assertNotNull(hB)
+            manual.drain()
+            assertEquals("pending", w.readSlotForTest(hA!!.seqs[0].toULong())!!.oc)
+            assertEquals("pending", w.readSlotForTest(hB!!.seqs[0].toULong())!!.oc)
+            assertTrue(q.roundBoundary(hB, "\uAC00\uB098", 2_500_000uL))
+            manual.drain()
+            assertEquals("retyped", w.readSlotForTest(hB.seqs[0].toULong())!!.oc)
+            assertEquals("pending", w.readSlotForTest(hA.seqs[0].toULong())!!.oc)
+            q.finishInput(3_000_000uL)
+            manual.drain()
+            assertEquals("unknown", w.readSlotForTest(hA.seqs[0].toULong())!!.oc)
+            assertEquals("retyped", w.readSlotForTest(hB.seqs[0].toULong())!!.oc)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
 }
