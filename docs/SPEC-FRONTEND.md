@@ -99,6 +99,14 @@ arrived, after the pending word is delivered; it is never fed through the jamo
 pipeline. *Ruling:* the engine's external-text contract ("must reach the client as-is
 and must NOT be fed through the jamo pipeline").
 
+**2027-01-01 amendment — externally produced text is bound to its originating editor.**
+Voice input and any other externally produced text (`FE8`) is delivered only to the
+editor and input connection that were active when production started. If focus or the
+active editor changes before the result arrives, the result is discarded rather than
+delivered to the newly focused editor; recognition or capture is cancelled on editor
+switch, field loss or teardown. Equality of the platform field surface alone does not
+authorize delivery to a different document (see the `FE23` editor-identity amendment).
+
 ### FE9. What is shown comes from the layer
 
 The composing text a frontend displays is the layer's display string (or, where
@@ -318,6 +326,27 @@ records which frontend can.
 When focus moves away from an editor or document — including to another application where the person may type — the input work in the editor left behind (in-flight composition, BackSpace snapshot history, candidate/selection state) is preserved for that editor and does not enter or alter another editor or document. Returning to an editor restores its preserved work, and whatever action the person takes next (typing, BackSpace, candidate choice, boundary/commit) continues that work.
 
 Keys that arrive for an editor without focus pass through untouched: they are not claimed, not fed to its layer, and start no composition or write. A different document or editor must not receive notes or state from another. Explicit teardown — closing the editor/document, deactivation, secure-field reset, or configuration reset where applicable — discards the preserved state.
+
+**2027-01-01 amendment — editor identity and ambiguous restoration.**
+"The same editor" means the same live connection, input context or document-manager
+identity — not merely the same field type, resource id or layout. When the platform
+exposes no document identity (the Android `I9` invariant), a parked composition is
+restored onto a new input connection only when selection and composing-region
+continuity with the parked state holds; a new connection whose selection does not match,
+or whose identity tuple changed, starts fresh and the parked state is discarded. Reused
+view ids across documents, conversations, list rows, WebView or Compose fields, or
+accounts are different editors even when package, field id, input type and IME options
+are equal. A restarting input start whose identity changed follows the normal
+switch/park path, not the keep-active path.
+
+**2027-01-01 amendment — implicit teardown settles or discards.**
+Client or process death, input-context destruction, session-retention eviction,
+retention-cap eviction, and window hiding with pending timers are teardown events, not
+temporary focus loss. Before the owning state is freed, an open candidate/suggestion
+round is settled against its own owner token (`unknown` when its final word is
+unavailable), pending timers and workers are cancelled or joined, and a parked
+composition is never force-committed into a context that no longer exists. Temporary
+focus loss of the same live editor remains retention, not teardown.
 
 
 ### FE24. One candidate model for word completion and typo correction, presented by every frontend (REQUESTED)
@@ -802,6 +831,16 @@ refresh/restore-only reason and frontend writer suppression are mechanism in
 `docs/DESIGN-BACKSPACE-SNAPSHOT.md` §5.2/§6.1; schema, fields, security,
 capacity and reset requirements above are unchanged.
 
+**2027-01-01 amendment — a suggestion round has one owner.**
+An open suggestion round is owned by exactly one frontend editor/context and one round
+token. Boundary, selection and settlement operations act only on the sequence records of
+that owner; the shared suggestion session must not settle another owner's pending
+sequences or attribute another editor's final word to them. When an editor is parked, its
+round is either retained owner-scoped or settled as `unknown` before parking; on teardown,
+eviction or process death it is settled or discarded. A process-global pending queue is
+an implementation of one active owner at a time, never a license to merge or cross-settle
+rounds from concurrent editors.
+
 ### FE26. Every feature option is settable, and impossible combinations are unavailable
 
 A frontend's configuration surface exposes every user-facing option of every
@@ -845,6 +884,47 @@ test.
 The maintainer confirmed the owner-scoped source-of-truth/rejection wording,
 the documented exception categories and the named exception home above as
 authoritative on 2026-12-25.
+
+### FE27. Exception conditions fail safe at every lifecycle boundary
+
+The requirements above define the expected paths; this requirement lists the exception
+conditions every frontend design must account for and the invariants that hold in all of
+them. A condition a platform cannot observe is recorded as a platform exception in that
+frontend's SPEC or the `FE26` exception table rather than silently skipped.
+
+Four invariants hold under every listed condition:
+
+1. **No state crosses an editor boundary.** Composition, BackSpace snapshots, candidate
+   and Hanja state, the context word ring, suggestion rounds, voice origin, language mode
+   and touch-correction aggregates belong to one owner and are never read, restored or
+   settled by another editor, document, account or profile.
+2. **Committed text is never lost or duplicated by recovery.** A retry, focus return,
+   restart or reconnection commits a word at most once; nothing is committed into a dead
+   context; a host-side edit that invalidates the composition is reconciled or discarded.
+3. **Records stay attributable.** Suggestion, trace and measurement records are settled
+   against the owning editor's own final word, or marked `unknown`; they are never settled
+   against another editor's word.
+4. **Recovery reaches a known state.** After a lost event, crash, corrupt data, version
+   mismatch, teardown or resource exhaustion, the IME either continues correctly or resets
+   the affected editor/engine to a clean state without crashing, leaking workers or timers,
+   leaving a stuck modifier, or silently changing user text.
+
+| Domain | Exception conditions | Required response |
+|---|---|---|
+| E1 Input events | key-up lost across a focus change; duplicate, reordered or autorepeat events; simultaneous keys and chord ambiguity; unknown keycodes, Fn and media keys; Caps/Num state mismatch; keyboard hotplug or layout change; multiple keyboards; multi-touch, palm, pointer cancel and stylus; voice empty, error, timeout or interruption | resync modifier state from the current event or host; pass unknown keys through; cancel gestures and voice cleanly; never leave a stuck modifier |
+| E2 Focus and delivery | asymmetric focus in/out; rapid A to B to A focus storm; focus on a non-editable surface; switch mid-composition, candidate, Hanja, gesture or voice; client crash or kill; popup or menu focus theft; one global engine shared across input contexts; hosts that send no focus events; secure to normal transition; IM disable or restart | bind state to the focused owner; discard a dead client's state; pass keys through on non-editable focus; purge secure state; reconnect to a known engine state |
+| E3 Editor identity | reused view ids across documents, chats, rows, WebView, Compose fields or accounts; process recreation; identity tuple change; MDI or tab documents under one manager; multiple views of one document; host caret move, undo, autocorrect or cut; stale or wrong surrounding text; read-only, max-length or rejected commit; RTL and very large documents | require identity or selection continuity before restore, otherwise start fresh; reconcile or discard after host edits; a surrounding-text failure is a no-op, never a wrong replacement |
+| E4 Composition engine | BackSpace on an empty buffer and at every stage (jamo, syllable, word, delivered prefix, candidate open, Hanja open); repeat and range deletion; invalid jamo, old Hangul, mixed scripts, emoji and ZWJ; over-long word and cap flush; missing or corrupt layout data; uncertain judgement; mid-composition language toggle; allocation failure | apply the `FE18` pop rules; flush losslessly at the cap; fall back to a known layout; abstain on uncertain judgement; fail safe on allocation failure |
+| E5 Candidates, Hanja and records | missing or corrupt candidate data; empty, loading, timeout; stale generation or index; page bounds and duplicates; keyboard, pointer and tap race; async result after cancel, switch or teardown; invalid Hanja span after a host edit; concurrent suggestion rounds; full or corrupt ring, clock jump, session-id collision, write failure; non-finite scores | validate epoch, index and score; discard stale async results; owner-scoped rounds per the `FE25` amendment; fail closed on corrupt data |
+| E6 Commit and preedit delivery | commit failure or dead connection; duplicate commit on retry or focus return; host without preedit support; host commits or replaces composition itself; NFC/NFD and CRLF; ordering of queued async writes; selection replacement versus insertion; Space, Enter and Tab ownership; candidate-selection trailing space; voice or paste external text | idempotent single delivery; commit-only fallback; ordered writes; `FE8` origin binding |
+| E7 Sessions and resources | retention-cap eviction with an open round or composition; config or reset nonce mid-session; live layout, commit-unit or autoswitch change; daemon, TIP or service restart and stale native shim; worker, timer or executor leak; deferred publish after layer free; timer after window hide; process-global state across TIP instances or threads; kill during write; multiple hunmin installs | settle or cancel before free; join workers; cancel timers on hide; use immutable async snapshots; one install and data path; crash-safe ring recovery |
+| E8 OS and device lifecycle | rotation, fold, multi-window, picture-in-picture, resize and density; dark mode, locale and font scale; app or IME process death and low-memory kill; lock screen, user or profile switch, permission revoke, default-IME removal; external keyboard, stylus or mouse connect; audio focus; sleep and resume; UAC, secure desktop, RDP and elevation; ctfmon or TextInputHost restart, locked TIP DLL, stale language-bar item; X11, Wayland, XIM, IBus and fcitx differences | preserve or safely discard the session across configuration change; re-register host components; isolate profiles; never cross the secure desktop; record unsupported host paths |
+| E9 Persistence and upgrade | corrupt or unknown settings keys and impossible combinations; schema migration and reset nonce; missing, corrupt or CRLF data, permissions and disk full; engine, data, frontend and JNI version mismatch; in-use upgrade and stale `.so` or `.dll`; uninstall leftovers; missing provenance or license; record or log schema corruption; backup restore to another device; read-only install directory | doctor and self-check with safe defaults; ABI and version checks; request restart for in-use replacement; clean uninstall per `A11`; user-directory fallback |
+| E10 Security and privacy | password, PIN, OTP, card fields and password-manager overlays; secure suppression of compose, judgement, record, learning and text-bearing touch data; voice origin; personal logs and opt-in across profiles; clipboard; text in crash dumps, screenshots or accessibility announcements; remote or keylogger environments; touch-coordinate storage; export, delete and reset | fail-closed suppression; local-only aggregates; no text in logs or dumps; complete deletion path; profile isolation |
+| E11 Time and concurrency | monotonic versus wall clock, sleep and NTP jumps; rapid enable and disable; multiple contexts and threads; key, async and timer ordering; lock and queue saturation; sequence wrap and duplicate events; shutdown write; multi-pointer touch; JNI thread ordering; D-Bus or IBus message reorder | monotonic durations; epoch and sequence guards; bounded queues; idempotent convergence regardless of message order |
+| E12 Diagnostics and recovery | missing or corrupt trace or JSONL fields; tool dependence on one layout; cross-device metric comparison; untagged verification; doctor and self-check coverage; post-crash known-state check; safe mode with shipped data only; visible error versus silent wrong text; model or data rollback; build id in logs | schema-validate logs; tag the evidence source; record environment and evidence grade; provide rollback and a build id per `FE19` |
+
+Cross-client, process-death and OS-lifecycle rows are verified at a client, process or device level (D3, E2E, AVD, device or person); unit and mock tests alone do not satisfy them. When a new exception class is fixed, its condition is added to this table in the same change, so the catalog grows from the lifecycle boundary rather than from repeated incidents.
 
 # Frontend configuration exceptions (FE26)
 

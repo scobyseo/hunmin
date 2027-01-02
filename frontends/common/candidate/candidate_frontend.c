@@ -60,6 +60,7 @@ struct hunmin_candidate_frontend {
     int suspended;
     int pending_language; /* choose-origin local judgement, -1 when none */
     int user_dict_loaded;
+    uint64_t record_owner; /* FE25 round owner (editor/context instance) */
     candidate_round round;
     uint64_t job_seq;
     uint64_t pending_job_seq;
@@ -206,6 +207,7 @@ static void trigger_ingest(hunmin_candidate_frontend *cf) { (void)cf; }
 
 #ifdef HUNMIN_SUGGESTION_RECORD
 static uint64_t g_round_sid;
+static uint64_t g_round_owner;
 static uint32_t g_reset_nonce;
 static int g_reset_nonce_init;
 
@@ -213,6 +215,12 @@ static uint64_t next_sid(void) {
     g_round_sid++;
     if (g_round_sid == 0) g_round_sid = 1;
     return g_round_sid;
+}
+
+static uint64_t next_owner(void) {
+    g_round_owner++;
+    if (g_round_owner == 0) g_round_owner = 1;
+    return g_round_owner;
 }
 
 static uint64_t now_us(void) { return hunmin_session_now_us(NULL); }
@@ -584,8 +592,8 @@ static void record_suggestion(hunmin_candidate_frontend *cf, int n, uint64_t lat
         if (cf->round.open) {
             const char *observed =
                 hunmin_buffered_preedit_candidate_typed_word(cf->layer);
-            (void)hunmin_suggestion_session_round_boundary_at_v2(sess, observed,
-                                                                 suggestion_us);
+            (void)hunmin_suggestion_round_boundary_at_v2_owner(
+                sess, cf->record_owner, cf->round.sid, observed, suggestion_us);
             round_clear(cf);
         }
         return;
@@ -595,7 +603,8 @@ static void record_suggestion(hunmin_candidate_frontend *cf, int n, uint64_t lat
                                  lat_us)) {
         if (cf->round.open) {
             const char *observed = hunmin_buffered_preedit_candidate_typed_word(cf->layer);
-            (void)hunmin_suggestion_session_round_boundary_at_v2(sess, observed, suggestion_us);
+            (void)hunmin_suggestion_round_boundary_at_v2_owner(
+                sess, cf->record_owner, cf->round.sid, observed, suggestion_us);
             round_clear(cf);
         }
         return;
@@ -604,7 +613,8 @@ static void record_suggestion(hunmin_candidate_frontend *cf, int n, uint64_t lat
      * written; after_feed already did this through the event's observed word. */
     if (cf->round.open) {
         const char *observed = hunmin_buffered_preedit_candidate_typed_word(cf->layer);
-        (void)hunmin_suggestion_session_round_boundary_at_v2(sess, observed, suggestion_us);
+        (void)hunmin_suggestion_round_boundary_at_v2_owner(
+            sess, cf->record_owner, cf->round.sid, observed, suggestion_us);
         round_clear(cf);
     }
     cf->round.seq[0] = 0;
@@ -612,7 +622,8 @@ static void record_suggestion(hunmin_candidate_frontend *cf, int n, uint64_t lat
     int failed = 0;
     for (int i = 0; i < n; i++) {
         hunmin_suggestion_write_result res;
-        int rc = hunmin_suggestion_write_at_v2(sess, &in[i], suggestion_us, wall_ms, &res);
+        int rc = hunmin_suggestion_write_at_v2_owner(
+            sess, cf->record_owner, &in[i], suggestion_us, wall_ms, &res);
         if (rc != 0 || res.seq == 0) {
             failed = 1;
             break;
@@ -650,7 +661,8 @@ static void record_round_boundary(hunmin_candidate_frontend *cf, const char *obs
     if (!cf->round.open) return;
     hunmin_suggestion_session *sess = hunmin_suggestion_frontend_session();
     if (sess)
-        (void)hunmin_suggestion_session_round_boundary_at_v2(sess, observed, now_us());
+        (void)hunmin_suggestion_round_boundary_at_v2_owner(
+            sess, cf->record_owner, cf->round.sid, observed, now_us());
     round_clear(cf);
 }
 
@@ -865,8 +877,8 @@ void hunmin_candidate_frontend_mixed_complete(hunmin_candidate_frontend *cf,
                 hunmin_suggestion_round_handle h;
                 memset(&h, 0, sizeof h);
                 uint64_t wall_attempt = wall_ms;
-                int rc = hunmin_suggestion_write_round_at_v2(
-                    sess, in, shown, suggestion_us, wall_attempt, &h);
+                int rc = hunmin_suggestion_write_round_at_v2_owner(
+                    sess, cf->record_owner, in, shown, suggestion_us, wall_attempt, &h);
                 if (rc != 0 || h.nseq < 1) {
                     round_clear(cf);
                     abort_publish = 1;
@@ -1036,6 +1048,9 @@ hunmin_candidate_frontend *hunmin_candidate_frontend_new(const char *frontend_id
     if (cf->host.page_size <= 0) cf->host.page_size = 10;
     hunmin_candidate_view_init(&cf->view);
     cf->enabled = 1;
+#ifdef HUNMIN_SUGGESTION_RECORD
+    cf->record_owner = next_owner();
+#endif
     /* #308 trial provisional default (not a ruling): show two candidates. */
     cf->max_rows = 2;
     cf->min_margin_milli = 0;
@@ -2045,8 +2060,8 @@ int hunmin_candidate_process_set_opt_in(int stored_opt_in) {
             if (cf->round.open && cf->layer && sess) {
                 const char *observed =
                     hunmin_buffered_preedit_candidate_typed_word(cf->layer);
-                (void)hunmin_suggestion_session_round_boundary_at(sess, observed,
-                                                                  now_us());
+                (void)hunmin_suggestion_round_boundary_at_v2_owner(
+                    sess, cf->record_owner, cf->round.sid, observed, now_us());
             }
             round_clear(cf);
             if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_FE24)

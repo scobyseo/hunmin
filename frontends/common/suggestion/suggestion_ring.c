@@ -689,7 +689,7 @@ static int settle_impl(suggestion_ring_file *f, const uint8_t key_id[8], uint64_
                        const uint8_t key[32], int allow_any, const char *mc_hint,
                        int *was_stale) {
     if (was_stale) *was_stale = 0;
-    if (!f || !key_id || !h || !key) return -1;
+    if (!f || !key_id || !h) return -1;
     if (seq < 1 || seq <= h->ingest_seq || seq > h->write_seq) {
         if (was_stale) *was_stale = 1;
         return 1;
@@ -741,6 +741,7 @@ static int settle_impl(suggestion_ring_file *f, const uint8_t key_id[8], uint64_
         rv->has_sd = 1;
         rv->present |= SUGGESTION_BIT(SD);
         if (final_word_utf8) {
+            if (!key) return -1;
             size_t n = strlen(final_word_utf8) + 1;
             char *nf = malloc(n);
             if (!nf) return -1;
@@ -752,7 +753,7 @@ static int settle_impl(suggestion_ring_file *f, const uint8_t key_id[8], uint64_
         }
         break;
     case HUNMIN_SUGGESTION_OUTCOME_RETYPED: {
-        if (!final_word_utf8) return -1;
+        if (!final_word_utf8 || !key) return -1;
         size_t n = strlen(final_word_utf8) + 1;
         char *nf = malloc(n);
         if (!nf) return -1;

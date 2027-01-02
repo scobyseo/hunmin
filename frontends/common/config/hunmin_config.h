@@ -177,7 +177,7 @@ typedef struct hunmin_cfg_option {
      * frontend; NULL when offered or host-only. */
     const char *exception[HUNMIN_CFG_FRONTEND_COUNT];
     int host_only;                  /* host-only presentation row (exempt) */
-    unsigned requires;              /* HUNMIN_CFG_REQ_* bits */
+    unsigned requires_bits;         /* HUNMIN_CFG_REQ_* bits */
     int layout_slot;                /* 0 none, 1 hangul, 2 latin */
     int env_override_bit;           /* -1 or index into snapshot env override */
 } hunmin_cfg_option;

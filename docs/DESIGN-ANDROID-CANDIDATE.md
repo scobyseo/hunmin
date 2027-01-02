@@ -42,8 +42,10 @@ inside the centre gap in split landscape, §2.2). It is not a `PopupWindow`, a s
 on show. `onCreateCandidatesView()` stays null and `onEvaluateFullscreenMode()` stays
 false (KP22). `onWindowHidden`/`onFinishInput` park the editor's session (including
 the candidate strip/lifecycle state and pending FE25 round) for a possible return
-rather than settling/clearing it; `onDestroy`, eviction and explicit teardown
-settle/close it (§2.4, §5.2, §3.3).
+rather than settling/clearing it; a secure session is purged and discarded on
+finish/field loss instead, and window hide cancels pending timers/gesture
+runnables without settling the parked round. `onDestroy`, eviction and explicit
+teardown settle/close it (§2.4, §5.2, §3.3).
 
 The strip is drawn only while the keypad is `VISIBLE` (KP12), page `TEXT`, language Hangul
 (`dubeolsik`, KP17), editor not secure, candidate data is READY, and a non-empty shown
@@ -170,8 +172,8 @@ where stated, and the context ring cleared where stated. `layerDisplay` is captu
 | voice/external text (`commitExternalText`) | clear chip | `roundBoundary(preeditBefore)` before text | engine `external_text` clears ring |
 | layout switch (`setLayout`) | clear chip | settle unselected pending with observed word / `modeSwitched` as applicable | engine clears |
 | selection move (`onUpdateSelection` abandoning composition) | clear chip | unselected pending → `roundBoundary(observed)` or `unknown` if word unobservable | `candidate_context_clear` |
-| `onFinishInput` / `onWindowHidden` | hide strip while inactive; session parked | retain pending FE25 round and context; explicit finish-at-destroy/eviction settles | retained (restored layer keeps its ring) |
-| `onDestroy` / eviction | hide strip | §5.2 secure/shutdown/eviction settlement; `candidate_context_clear` on new-editor layers | `candidate_context_clear` on new-editor layer only |
+| `onFinishInput` / `onWindowHidden` | hide strip while inactive; session parked (secure session discarded on finish) | retain pending FE25 round and context, cancel ingest timer/gesture runnables on hide; explicit finish-at-destroy/eviction settles | retained (restored layer keeps its ring) |
+| `onDestroy` / eviction | hide strip | §5.2 secure/shutdown/eviction settlement; parked round settled `unknown` via `roundBoundary(handle, null, us)` + `ingest(us)` before close; `candidate_context_clear` on new-editor layers | `candidate_context_clear` on new-editor layer only |
 | Hanja open/dialog close (`openHanjaWindow`, receiver/dialog exit) | hide and suspend / resume | no FE25 round from Hanja | untouched |
 | keypad visibility/page/secure change | hide on non-TEXT/non-Hangul/secure/hidden; no refresh in secure | secure entry `setSecureField(true)` | secure/selection clear |
 | offer round replacement by a new refresh | clear old chip before render | **explicit** `roundBoundary(oldHandle, observedLayerWord, boundaryUs)` before writing the new round (never rely on writer's automatic `roundBoundary(null)`, which yields `unknown`) | unchanged |
@@ -273,7 +275,9 @@ chosen candidate that ends the word. Android keys an editor session by
   applied safely (secure entry purges the session).
 - `onFinishInput` parks the active session without closing it and without the base
   `finishComposingText`; a temporary app/window switch preserves its composition,
-  snapshots and candidate/context state. `onWindowHidden` likewise retains state.
+  snapshots and candidate/context state. `onWindowHidden` likewise retains state
+  while cancelling the ingest timer and keypad gesture runnables. A secure
+  session is purged and discarded instead of parked (FE23).
 - A different editor gets fresh isolated state (fresh layer, fresh candidate lifecycle,
   cleared touch-layer context ring, no notes/state from the previous editor). Returning
   to a retained editor restores its session, candidate snapshot and ring and
@@ -283,8 +287,11 @@ chosen candidate that ends the word. Android keys an editor session by
   restored editors keep their ring. The engine also clears on layout, language, reset and
   external text; the frontend does not duplicate those rules.
 - Retired/evicted sessions and `onDestroy` close adapters exactly once; parked layers stop
-  their deferred mixed work (`parkMixedWork`) and are reattached on restore. The retained
-  map is bounded (`EditorSessionStore.DEFAULT_MAX_RETAINED = 4`).
+  their deferred mixed work (`parkMixedWork`) and are reattached on restore. Before a
+  retired/evicted session's layer is freed, its parked open FE25 round is settled as
+  `unknown` through the existing `roundBoundary(handle, null, us)` + `ingest(us)` writer
+  API (`settleRetiredEditorState`). The retained map is bounded
+  (`EditorSessionStore.DEFAULT_MAX_RETAINED = 4`).
 
 ## 4. Display policy, selection and replacement (FE24, FE5, FE18)
 

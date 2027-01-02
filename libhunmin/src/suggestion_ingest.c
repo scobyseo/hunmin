@@ -60,6 +60,9 @@ typedef struct layout_cache {
 } layout_cache;
 
 /* ---------------------------------------------------------------- time/util */
+/* Wall-clock timestamp for the state decay anchor (schema §5 updated_wall_ms).
+ * Never used for durations or latency: those use the caller's explicit event
+ * times from the shared monotonic session clock (FE27 E11). */
 static uint64_t ingest_now_wall_ms(void) {
 #if defined(_WIN32)
     FILETIME ft;
