@@ -907,82 +907,68 @@ TEST_F(IbusUiTest, HanjaTriggerSpellingsOpenAndToggleTheList) {
 
 /* --- issue #316: the fcitx5-pinned behaviours this lane was missing ------- */
 
-/* FE23: temporary focus_out preserves the composition, snapshot history and
- * mode; focus_in republishes the same composition, and typing/BackSpace
- * continues it. Nothing is committed on focus_out. */
-TEST_F(IbusUiTest, FocusOutRetainsWordAndModeForReturn) {
+/* FE23 identity amendment (2027-01-01): the IBus global engine shares one state
+ * across input contexts and the 1.5.26 floor carries no client identity, so
+ * focus_out commits the in-flight word to the outgoing client and clears state;
+ * focus_in discards anything orphaned (for example a killed client) without
+ * committing it to the newly focused client. A fresh composition works after
+ * the cycle. */
+TEST_F(IbusUiTest, FocusOutCommitsTheWordAndFocusInStartsClean) {
     Type("rk");
     captured_.commits.clear();
     captured_.preedits.clear();
     IBUS_ENGINE_GET_CLASS(engine_)->focus_out(engine_);
     Settle();
-    EXPECT_TRUE(captured_.commits.empty()) << "temporary focus loss must not commit the word";
+    ASSERT_FALSE(captured_.commits.empty())
+        << "focus_out flushes the word to the outgoing client";
+    EXPECT_EQ(captured_.commits.back(), "가");
     ASSERT_FALSE(captured_.preedits.empty());
     EXPECT_EQ(captured_.preedits.back().text, "");
 
     IBUS_ENGINE_GET_CLASS(engine_)->focus_in(engine_);
     Settle();
+    EXPECT_EQ(captured_.commits.size(), 1u) << "focus_in reset must not commit";
     ASSERT_FALSE(captured_.preedits.empty());
-    EXPECT_EQ(captured_.preedits.back().text, "가") << "preserved composition republished on return";
-    EXPECT_TRUE(captured_.commits.empty());
-    EXPECT_TRUE(Key(IBUS_KEY_BackSpace)) << "BackSpace pops the preserved snapshot";
-    ASSERT_FALSE(captured_.preedits.empty());
-    EXPECT_EQ(captured_.preedits.back().text, "ㄱ");
-    EXPECT_TRUE(Key('k'));
-    ASSERT_FALSE(captured_.preedits.empty());
-    EXPECT_EQ(captured_.preedits.back().text, "가");
+    EXPECT_EQ(captured_.preedits.back().text, "");
 
-    /* Switch to Latin, type a word, lose focus again: composition and mode
-     * both survive the cycle. The space boundary key itself passes through. */
-    EXPECT_FALSE(Key(IBUS_KEY_space));
-    EXPECT_TRUE(Key(IBUS_KEY_Hangul));
-    Type("r");
-    captured_.commits.clear();
-    IBUS_ENGINE_GET_CLASS(engine_)->focus_out(engine_);
-    Settle();
-    EXPECT_TRUE(captured_.commits.empty());
-    captured_.preedits.clear();
-    IBUS_ENGINE_GET_CLASS(engine_)->focus_in(engine_);
-    Settle();
+    Type("rk");
     ASSERT_FALSE(captured_.preedits.empty());
-    EXPECT_EQ(captured_.preedits.back().text, "r");
-    EXPECT_TRUE(Key('k'));
-    ASSERT_FALSE(captured_.preedits.empty());
-    EXPECT_EQ(captured_.preedits.back().text, "rk")
-        << "the next key continues the preserved Latin composition in the same mode";
+    EXPECT_EQ(captured_.preedits.back().text, "가")
+        << "a fresh composition starts clean after the focus cycle";
 }
 
-/* FE23: a preserved candidate window is republished on focus_in and its
- * selection continues normally after return. */
-TEST_F(IbusUiTest, FocusOutRetainsCandidateWindowForReturn) {
+/* FE23 identity amendment: focus_out tears the candidate window down with the
+ * rest of the shared state, and focus_in does not restore a dead client's list.
+ * A freshly opened list after the cycle still selects and commits once. */
+TEST_F(IbusUiTest, FocusOutClosesTheCandidateWindowAndFocusInDoesNotRestoreIt) {
     Type("rk");
     ASSERT_TRUE(Key(IBUS_KEY_Hangul_Hanja));
     ASSERT_FALSE(captured_.tables.empty());
-    const TableEvent before = captured_.tables.back();
-    ASSERT_TRUE(before.visible);
-    ASSERT_GT(before.candidates.size(), 1u);
-    const std::string second = before.candidates.at(1);
+    EXPECT_TRUE(captured_.tables.back().visible);
 
-    captured_.commits.clear();
     captured_.tables.clear();
     IBUS_ENGINE_GET_CLASS(engine_)->focus_out(engine_);
     Settle();
-    EXPECT_TRUE(captured_.commits.empty());
     for (const auto &t : captured_.tables)
-        EXPECT_FALSE(t.visible) << "candidate table hidden while unfocused";
+        EXPECT_FALSE(t.visible) << "candidate table hidden on focus_out";
 
     captured_.tables.clear();
     IBUS_ENGINE_GET_CLASS(engine_)->focus_in(engine_);
     Settle();
+    for (const auto &t : captured_.tables)
+        EXPECT_FALSE(t.visible) << "a previous client's candidate window is not restored";
+
+    Type("rk");
+    ASSERT_TRUE(Key(IBUS_KEY_Hangul_Hanja));
     ASSERT_FALSE(captured_.tables.empty());
-    EXPECT_TRUE(captured_.tables.back().visible) << "preserved candidate window republished";
-    EXPECT_EQ(captured_.tables.back().candidates, before.candidates);
+    ASSERT_TRUE(captured_.tables.back().visible);
+    const std::string second = captured_.tables.back().candidates.at(1);
     captured_.commits.clear();
     IBUS_ENGINE_GET_CLASS(engine_)->candidate_clicked(engine_, 1, 1, 0);
     Settle();
     ASSERT_FALSE(captured_.commits.empty());
     EXPECT_EQ(captured_.commits.back(), second);
-    EXPECT_TRUE(captured_.commits.size() == 1u) << "no stale re-emitted commit";
+    EXPECT_EQ(captured_.commits.size(), 1u) << "one selection commits exactly once";
 }
 
 /* IBus calls reset() where fcitx5's host resets the context. This engine's
@@ -999,6 +985,34 @@ TEST_F(IbusUiTest, ResetDeliversTheWordAndKeepsTheMode) {
     EXPECT_TRUE(Key('k'));
     ASSERT_FALSE(captured_.preedits.empty());
     EXPECT_EQ(captured_.preedits.back().text, "k") << "reset returned the mode to Hangul";
+}
+
+/* FE23 explicit teardown: IBus calls disable() when the IM is deactivated. The
+ * in-flight word is committed to the outgoing client and the shared state is
+ * reset so the next client starts clean and no candidate window leaks. */
+TEST_F(IbusUiTest, DisableFlushesTheWordAndResets) {
+    ASSERT_NE(nullptr, IBUS_ENGINE_GET_CLASS(engine_)->disable);
+    Type("rk");
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "가");
+    captured_.commits.clear();
+    captured_.preedits.clear();
+    captured_.tables.clear();
+
+    IBUS_ENGINE_GET_CLASS(engine_)->disable(engine_);
+    Settle();
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_EQ(captured_.commits.back(), "가");
+    EXPECT_EQ(captured_.commits.size(), 1u);
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "");
+    for (const auto &t : captured_.tables)
+        EXPECT_FALSE(t.visible) << "candidate table leaked across disable";
+
+    /* The next client starts from an empty composition. */
+    Type("rk");
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "가");
 }
 
 /* The mouse half of candidate selection: fcitx5's D2 selects through
@@ -1109,39 +1123,28 @@ TEST_F(IbusUiTest, ModePropertyTracksTheLanguage) {
     EXPECT_EQ(captured_.prop_labels.back(), "한");
 }
 
-/* Issue #342 / FE23: after an app switch the panel must say the language the
- * first key will actually land in, and the preserved composition is published
- * on return. The assertion is the OBSERVABLE label/preedit after the vfunc, not
- * the internal state: a person reads the panel, not the layer. */
-TEST_F(IbusUiTest, FocusInRepublishesTheModeAndPreeditAfterAnAppSwitch) {
-    /* Switch to Latin and let the panel show it. */
+/* Issue #342 / FE23 identity amendment: after an app switch the panel must say
+ * the language the first key will actually land in, but a dead client's preedit
+ * is not republished to the newly focused client. The assertion is the
+ * OBSERVABLE label/preedit after the vfunc, not internal state. */
+TEST_F(IbusUiTest, FocusInRepublishesTheModeButNotADeadPreedit) {
     EXPECT_TRUE(Key(IBUS_KEY_Hangul));
     ASSERT_FALSE(captured_.prop_labels.empty());
     EXPECT_EQ(captured_.prop_labels.back(), "영");
 
-    /* A composed word in flight is preserved, not committed, on focus loss. */
     Type("r");
-    captured_.commits.clear();
     IBUS_ENGINE_GET_CLASS(engine_)->focus_out(engine_);
     Settle();
-    EXPECT_TRUE(captured_.commits.empty());
 
-    /* Simulate a panel that redrew its property while the client was away:
-     * the next publish is what the person sees on return. */
     captured_.prop_labels.clear();
     captured_.preedits.clear();
     IBUS_ENGINE_GET_CLASS(engine_)->focus_in(engine_);
     Settle();
-    ASSERT_FALSE(captured_.prop_labels.empty())
-        << "focus_in must republish the panel language";
-    EXPECT_EQ(captured_.prop_labels.back(), "영")
-        << "the panel said Hangul while the next key would be Latin";
+    ASSERT_FALSE(captured_.prop_labels.empty()) << "focus_in must republish the panel language";
+    EXPECT_EQ(captured_.prop_labels.back(), "영") << "the panel said Hangul while the next key would be Latin";
     ASSERT_FALSE(captured_.preedits.empty());
-    EXPECT_EQ(captured_.preedits.back().text, "r") << "preserved preedit republished";
-    /* The next key continues the preserved Latin composition in the same mode. */
-    EXPECT_TRUE(Key('k'));
-    ASSERT_FALSE(captured_.preedits.empty());
-    EXPECT_EQ(captured_.preedits.back().text, "rk");
+    EXPECT_EQ(captured_.preedits.back().text, "")
+        << "a previous client's preedit is discarded, not republished";
 }
 
 #ifdef HUNMIN_TRACE
