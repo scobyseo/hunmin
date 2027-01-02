@@ -44,7 +44,7 @@ namespace {
 
 const char *kGana = "\xEA\xB0\x80\xEB\x82\x98"; /* 가나 */
 const char *kGada = "\xEA\xB0\x80\xEB\x8B\xA4"; /* 가다 */
-const char *kGa = "\xEA\xB0\x80"; /* 가 */
+const char *kGa = "\xEA\xB0\x80";               /* 가 */
 const wchar_t *kGanaW = L"\uAC00\uB098";
 const wchar_t *kGadaW = L"\uAC00\uB2E4";
 
@@ -80,7 +80,8 @@ StagedData &GetStagedData() {
         std::filesystem::copy(repoData, dest, std::filesystem::copy_options::recursive, ec);
         const std::filesystem::path cand = dest / "candidate";
         std::filesystem::remove_all(cand, ec);
-        std::filesystem::copy(root + "/libhunmin/tests/fixtures/candidate/candidate", cand, std::filesystem::copy_options::recursive, ec);
+        std::filesystem::copy(root + "/libhunmin/tests/fixtures/candidate/candidate", cand,
+                              std::filesystem::copy_options::recursive, ec);
         /* Test-only staging extension: the synthetic fixture's dubeolsik data
          * is on-screen; add an equivalent physical-dubeolsik ranking/error pair
          * in this temporary copy so the declined-feed test can run on dubeolsik
@@ -91,8 +92,10 @@ StagedData &GetStagedData() {
             /* Only the dubeolsik Hangul profiles are copied to physical; the
              * #482 ranking also carries surface-level Latin profiles and
              * replacing those would duplicate the physical Latin entries. */
-            const std::string from = "\"surface\": \"onscreen\",\n   \"layout\": \"dubeolsik\"";
-            const std::string to = "\"surface\": \"physical\",\n   \"layout\": \"dubeolsik\"";
+            const std::string from =
+                "\"surface\": \"onscreen\",\n   \"layout\": \"dubeolsik\"";
+            const std::string to =
+                "\"surface\": \"physical\",\n   \"layout\": \"dubeolsik\"";
             size_t pos = 0;
             while ((pos = body.find(from, pos)) != std::string::npos) {
                 body.replace(pos, from.size(), to);
@@ -101,7 +104,8 @@ StagedData &GetStagedData() {
             std::ofstream wf((cand / "ranking.json").string(), std::ios::binary | std::ios::trunc);
             wf.write(body.data(), (std::streamsize)body.size());
             std::error_code ec2;
-            std::filesystem::copy_file(cand / "error-onscreen-dubeolsik.json", cand / "error-physical-dubeolsik.json",
+            std::filesystem::copy_file(cand / "error-onscreen-dubeolsik.json",
+                                       cand / "error-physical-dubeolsik.json",
                                        std::filesystem::copy_options::overwrite_existing, ec2);
             std::ifstream ef((cand / "error-physical-dubeolsik.json").string(), std::ios::binary);
             std::string ebody((std::istreambuf_iterator<char>(ef)), std::istreambuf_iterator<char>());
@@ -129,7 +133,8 @@ StagedData &GetNoCandidateData() {
         std::error_code ec;
         std::filesystem::remove_all(dest, ec);
         std::filesystem::create_directories(dest, ec);
-        std::filesystem::copy(HUNMIN_TSF_DATA_DIR, dest, std::filesystem::copy_options::recursive, ec);
+        std::filesystem::copy(HUNMIN_TSF_DATA_DIR, dest,
+                              std::filesystem::copy_options::recursive, ec);
         std::filesystem::remove_all(dest / "candidate", ec);
         d.dir = dest.string();
         return d;
@@ -143,29 +148,21 @@ struct SuggestionTest : public CandidateTest {
     tsfmock::MockEditControl ctrl_;
     std::vector<std::pair<std::string, std::string>> savedEnv_;
     static constexpr const char *kEnvNames[] = {
-        "LOCALAPPDATA",
-        "HUNMIN_SUGGESTION_ENABLED",
-        "HUNMIN_TSF_CANDIDATE_LAT",
-        "HUNMIN_TSF_LOG_DIR",
-        "HUNMIN_TSF_INTERIM",
-        "HUNMIN_TSF_CANDIDATE_DISPLAY_MAX",
-        "HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI",
-        "HUNMIN_TSF_CANDIDATE_SELECT_KEY",
-        "HUNMIN_TSF_CANDIDATE_SELECT_SHIFT",
-        "HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID",
-        "HUNMIN_TSF_CANDIDATE_HIDE_EXACT",
-        "HUNMIN_TSF_COMMIT_UNIT",
-        "HUNMIN_TSF_AUTOSWITCH",
-        "HUNMIN_USER_DICT",
-        "HUNMIN_TSF_CANDIDATE_SELECT_KEYS",
+        "LOCALAPPDATA", "HUNMIN_SUGGESTION_ENABLED", "HUNMIN_TSF_CANDIDATE_LAT",
+        "HUNMIN_TSF_LOG_DIR", "HUNMIN_TSF_INTERIM", "HUNMIN_TSF_CANDIDATE_DISPLAY_MAX",
+        "HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "HUNMIN_TSF_CANDIDATE_SELECT_KEY",
+        "HUNMIN_TSF_CANDIDATE_SELECT_SHIFT", "HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID",
+        "HUNMIN_TSF_CANDIDATE_HIDE_EXACT", "HUNMIN_TSF_COMMIT_UNIT", "HUNMIN_TSF_AUTOSWITCH",
+        "HUNMIN_USER_DICT", "HUNMIN_TSF_CANDIDATE_SELECT_KEYS",
         "HUNMIN_SUGGESTION_INGEST",
     };
 
     void SetUp() override {
         for (const char *n : kEnvNames)
             savedEnv_.push_back({n, EnvValue(n)});
-        const std::string base = (std::filesystem::temp_directory_path() / ("hunmin-tsf-sug-" + std::to_string((unsigned long)GetCurrentProcessId()) +
-                                                                            "-" + std::to_string((unsigned long long)GetTickCount64())))
+        const std::string base = (std::filesystem::temp_directory_path() /
+                                  ("hunmin-tsf-sug-" + std::to_string((unsigned long)GetCurrentProcessId()) + "-" +
+                                   std::to_string((unsigned long long)GetTickCount64())))
                                      .string();
         localApp_ = base;
         std::error_code ec;
@@ -315,7 +312,9 @@ struct SuggestionTest : public CandidateTest {
                 out.push_back(rec);
         return out;
     }
-    const hunmin_suggestion_record &Latest(const RingView &v) const { return v.records.back(); }
+    const hunmin_suggestion_record &Latest(const RingView &v) const {
+        return v.records.back();
+    }
 
     /* Latest round's record for a shown rank (default 2-entry rounds now
      * include a rank-1 not-chosen row, so selected/settled checks address
@@ -560,11 +559,9 @@ TEST_F(SuggestionTest, ChooseDeliversCorrectedWordAndSettlesKept) {
     EXPECT_FALSE(rank0->has_fh) << "selected kept carries no final-word hash";
     uint64_t maxSid = 0;
     for (const auto &row : r.records)
-        if (row.sid > maxSid)
-            maxSid = row.sid;
+        if (row.sid > maxSid) maxSid = row.sid;
     for (const auto &row : r.records) {
-        if (row.sid != maxSid || row.rk == 0)
-            continue;
+        if (row.sid != maxSid || row.rk == 0) continue;
         EXPECT_STREQ("not-chosen", row.oc);
         EXPECT_FALSE(row.has_sd);
         EXPECT_FALSE(row.has_fh);
@@ -647,7 +644,8 @@ TEST_F(SuggestionTest, DefaultSelectKeyLeavesPassageKeysUnclaimed) {
         for (const char *c = "12 ;"; *c; ++c) {
             ev.id = HUNMIN_KEY_TEXT;
             ev.base = (uint32_t)(unsigned char)*c;
-            EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev), HUNMIN_KEY_CANDIDATE_SELECT)
+            EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev),
+                      HUNMIN_KEY_CANDIDATE_SELECT)
                 << "default does not claim digit/space/punctuation '" << *c << "'";
         }
     }
@@ -670,7 +668,8 @@ TEST_F(SuggestionTest, DefaultF1F2SelectDisplayedRanks) {
     EXPECT_TRUE(testEat) << "default F1 selects displayed rank 0";
     Key(VK_F1, &downEat);
     EXPECT_TRUE(downEat);
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana) + " ") << "F1 commits displayed rank 0";
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana) + " ")
+        << "F1 commits displayed rank 0";
     EXPECT_FALSE(Snap().suggestActive);
     Teardown();
 
@@ -684,7 +683,8 @@ TEST_F(SuggestionTest, DefaultF1F2SelectDisplayedRanks) {
     EXPECT_TRUE(testEat) << "default F2 selects displayed rank 1";
     Key(VK_F2, &downEat);
     EXPECT_TRUE(downEat);
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada) + " ") << "F2 commits displayed rank 1";
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada) + " ")
+        << "F2 commits displayed rank 1";
     EXPECT_FALSE(Snap().suggestActive);
     Teardown();
 }
@@ -728,7 +728,8 @@ TEST_F(SuggestionTest, ConfiguredSelectionKeyListSelectsDigitAndSpace) {
         ev.id = HUNMIN_KEY_TEXT;
         ev.base = '1';
         ev.candidates_open = 1;
-        EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev), HUNMIN_KEY_CANDIDATE_SELECT)
+        EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev),
+                  HUNMIN_KEY_CANDIDATE_SELECT)
             << "invalid list falls back to default, digit unclaimed";
     }
     Teardown();
@@ -751,7 +752,8 @@ TEST_F(SuggestionTest, LegacyCursorEnvStillWorksAndNamedFGuardIgnoresBase) {
         int sr = -9;
         EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(Snap().layer, &ev, &sr), -1);
         ev.id = HUNMIN_KEY_TEXT;
-        EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(Snap().layer, &ev, &sr), HUNMIN_CANDIDATE_SELECT_CURSOR);
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(Snap().layer, &ev, &sr),
+                  HUNMIN_CANDIDATE_SELECT_CURSOR);
     }
     /* F1 has base 0 (MakeKeyEvent) and id named; unclaimed as passage key. */
     BOOL testEat = TRUE;
@@ -966,7 +968,8 @@ TEST_F(SuggestionTest, BackspaceSettlesRetypedFromCapturedFinalWord) {
     BOOL eat = FALSE;
     Press(VK_BACK, &eat);
     EXPECT_TRUE(eat) << "Backspace consumed by engine";
-    EXPECT_TRUE(Snap().suggestActive) << "restored candidate list is rendered as a view (no new FE25 round)";
+    EXPECT_TRUE(Snap().suggestActive)
+        << "restored candidate list is rendered as a view (no new FE25 round)";
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
@@ -978,7 +981,8 @@ TEST_F(SuggestionTest, BackspaceSettlesRetypedFromCapturedFinalWord) {
     char expect[33];
     suggestion_hash_word(key, kGa, expect);
     EXPECT_STREQ(expect, rec.fh);
-    EXPECT_EQ(r.header.write_seq, roundsBefore) << "Backspace-only refresh must not write a new pending round";
+    EXPECT_EQ(r.header.write_seq, roundsBefore)
+        << "Backspace-only refresh must not write a new pending round";
 #endif
     /* The next typed key resumes recording a new round. */
     Press('f');
@@ -1075,7 +1079,8 @@ TEST_F(SuggestionTest, SameDocumentContextSwitchKeepsRingDifferentClears) {
     svc->OnTestKeyDown(ctx2b, 'K', 0, &eat2);
     svc->OnKeyDown(ctx2b, 'K', 0, &eat2);
     ASSERT_TRUE(Snap().suggestActive);
-    EXPECT_NEAR(CandidateScoreOf(kGada), baseline2, 1e-9) << "old-document context score has no effect on the next offer in the new document";
+    EXPECT_NEAR(CandidateScoreOf(kGada), baseline2, 1e-9)
+        << "old-document context score has no effect on the next offer in the new document";
     ctx2b->Release();
     dm2->Release();
     Teardown();
@@ -1101,8 +1106,7 @@ TEST_F(SuggestionTest, InterimCandidateQueuedThenSettledKeptAtDrain) {
         EXPECT_TRUE(rank0->has_sd);
         EXPECT_FALSE(rank0->has_fh);
         for (const auto &row : r.records) {
-            if (row.rk == 0)
-                continue;
+            if (row.rk == 0) continue;
             EXPECT_STREQ("not-chosen", row.oc);
             EXPECT_FALSE(row.has_sd);
             EXPECT_FALSE(row.has_fh);
@@ -1258,7 +1262,8 @@ TEST_F(SuggestionTest, ApplyConfigStoreSettlesQueuedSelectedDrainModeSwitched) {
 
     svc->ApplyConfigStore();
     EXPECT_FALSE(Snap().suggestActive);
-    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore) << "config apply must not report the queued drain as refused/UNKNOWN";
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore)
+        << "config apply must not report the queued drain as refused/UNKNOWN";
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
@@ -1284,7 +1289,8 @@ TEST_F(SuggestionTest, FocusLossRetainsSelectedPendingAndDrainsOnReturn) {
     svc->OnSetFocus(FALSE); /* temporary focus loss before drain */
     Flush(); /* no write while unfocused */
     EXPECT_EQ(utf8(ctrl_.doc()), before) << "focus loss must not write the queued span";
-    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore) << "temporary focus loss must not refuse the preserved drain";
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore)
+        << "temporary focus loss must not refuse the preserved drain";
     svc->OnSetFocus(TRUE);
     Flush();
     EXPECT_NE(utf8(ctrl_.doc()), before) << "the preserved drain completes on return";
@@ -1393,7 +1399,8 @@ TEST_F(SuggestionTest, QueuedInterimCandidateDrainCancelledOnLifecyclePaths) {
         svc->OnSetFocus(dm2, nullptr);
         svc->Deactivate();
         Flush();
-        EXPECT_EQ(utf8(ctrl_.doc()), before) << "Deactivate cancelled the parked queued candidate drain";
+        EXPECT_EQ(utf8(ctrl_.doc()), before)
+            << "Deactivate cancelled the parked queued candidate drain";
 #ifdef HUNMIN_SUGGESTION_RECORD
         {
             RingView r = ReadRing();
@@ -1503,7 +1510,8 @@ TEST_F(SuggestionTest, DeactivateThenActivateResumesRecording) {
     ASSERT_TRUE(Snap().suggestActive) << "candidate presentation after reactivation";
     RingView after = ReadRing();
     ASSERT_TRUE(after.ok);
-    EXPECT_GT(after.records.size(), n0) << "no suggestion record written after Deactivate -> Activate";
+    EXPECT_GT(after.records.size(), n0)
+        << "no suggestion record written after Deactivate -> Activate";
     EXPECT_STREQ("pending", Latest(after).oc);
     Teardown();
 #else
@@ -1784,9 +1792,9 @@ TEST_F(SuggestionTest, InterimLatencyAttributedToOriginatingKey) {
         ++lines;
         EXPECT_NE(std::string::npos, line.find(" mode=interim"));
         unsigned long long total = 0, handler = 0, drain = 0, refresh = 0;
-        EXPECT_EQ(
-            4, sscanf_s(line.c_str(), "t_us=%*llu total_us=%llu handler_us=%llu drain_us=%llu refresh_us=%llu", &total, &handler, &drain, &refresh))
-            << line;
+        EXPECT_EQ(4, sscanf_s(line.c_str(),
+                              "t_us=%*llu total_us=%llu handler_us=%llu drain_us=%llu refresh_us=%llu",
+                              &total, &handler, &drain, &refresh)) << line;
         EXPECT_EQ(total, handler + drain);
         EXPECT_GT(refresh, 0ULL) << "refresh work attributed to the originating key's drain";
     }
@@ -1826,7 +1834,9 @@ TEST_F(SuggestionTest, InterimSelectKeyLatencyAttributesCandidateDrain) {
         ++lines;
         EXPECT_NE(std::string::npos, line.find(" mode=interim"));
         unsigned long long total = 0, handler = 0, drain = 0;
-        if (sscanf_s(line.c_str(), "t_us=%*llu total_us=%llu handler_us=%llu drain_us=%llu", &total, &handler, &drain) == 3) {
+        if (sscanf_s(line.c_str(),
+                     "t_us=%*llu total_us=%llu handler_us=%llu drain_us=%llu",
+                     &total, &handler, &drain) == 3) {
             EXPECT_EQ(total, handler + drain);
         }
         if (line.find(" shown=0 reason=0") != std::string::npos)
@@ -1863,7 +1873,9 @@ TEST_F(SuggestionTest, InterimLatencyAbandonedOnDeactivate) {
         EXPECT_NE(std::string::npos, line.find(" mode=interim"));
         EXPECT_NE(std::string::npos, line.find(" reason=1")) << "abandoned pending drain uses reason=1";
         unsigned long long total = 0, handler = 0, drain = 0;
-        ASSERT_EQ(3, sscanf_s(line.c_str(), "t_us=%*llu total_us=%llu handler_us=%llu drain_us=%llu", &total, &handler, &drain)) << line;
+        ASSERT_EQ(3, sscanf_s(line.c_str(),
+                              "t_us=%*llu total_us=%llu handler_us=%llu drain_us=%llu",
+                              &total, &handler, &drain)) << line;
         EXPECT_EQ(total, handler + drain);
     }
     EXPECT_EQ(lines, 1);
@@ -1932,6 +1944,8 @@ TEST_F(SuggestionTest, SyllableUnitFinalWordCaptureAndOutcomes) {
     Teardown();
 }
 
+
+
 /* 14. #482 v2 record fields, confidence and trial digit selection. */
 TEST_F(SuggestionTest, V2RecordFieldsConfidenceAndDigitSelection) {
     _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
@@ -1954,12 +1968,10 @@ TEST_F(SuggestionTest, V2RecordFieldsConfidenceAndDigitSelection) {
         ASSERT_FALSE(rv.records.empty());
         uint64_t maxSid = 0;
         for (const auto &rec : rv.records)
-            if (rec.v1.sid > maxSid)
-                maxSid = rec.v1.sid;
+            if (rec.v1.sid > maxSid) maxSid = rec.v1.sid;
         int latestCount = 0;
         for (const auto &rec : rv.records) {
-            if (rec.v1.sid != maxSid)
-                continue;
+            if (rec.v1.sid != maxSid) continue;
             latestCount++;
             EXPECT_STREQ("hangul", rec.v1.mode);
             EXPECT_STREQ("sin3-p2-basic", rec.v1.lay);
@@ -1986,15 +1998,18 @@ TEST_F(SuggestionTest, V2RecordFieldsConfidenceAndDigitSelection) {
         ev.id = HUNMIN_KEY_TEXT;
         ev.base = '2';
         ev.candidates_open = 1;
-        EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev), HUNMIN_KEY_CANDIDATE_SELECT);
+        EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev),
+                  HUNMIN_KEY_CANDIDATE_SELECT);
     }
     TestKey(VK_F2, &testEat);
     EXPECT_TRUE(testEat) << "open list claims default F2";
     Key(VK_F2, &downEat);
     EXPECT_TRUE(downEat);
-    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada) + " ") << "F2 commits displayed rank 1";
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada) + " ")
+        << "F2 commits displayed rank 1";
     EXPECT_FALSE(Snap().suggestActive);
-    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(Snap().layer), -1) << "choose drained engine pending judgement";
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(Snap().layer), -1)
+        << "choose drained engine pending judgement";
     Teardown();
 
     /* Single shown candidate carries 100% under relative-shown-softmax-v2. */
@@ -2013,12 +2028,10 @@ TEST_F(SuggestionTest, V2RecordFieldsConfidenceAndDigitSelection) {
         ASSERT_TRUE(rv.ok);
         uint64_t maxSid = 0;
         for (const auto &rec : rv.records)
-            if (rec.v1.sid > maxSid)
-                maxSid = rec.v1.sid;
+            if (rec.v1.sid > maxSid) maxSid = rec.v1.sid;
         int latestCount = 0;
         for (const auto &rec : rv.records) {
-            if (rec.v1.sid != maxSid)
-                continue;
+            if (rec.v1.sid != maxSid) continue;
             latestCount++;
             EXPECT_EQ(rec.cf, 100);
             EXPECT_EQ(rec.v1.on, 1);
@@ -2032,11 +2045,13 @@ TEST_F(SuggestionTest, V2RecordFieldsConfidenceAndDigitSelection) {
         hunmin_key_event ev{};
         ev.id = HUNMIN_KEY_F2;
         ev.candidates_open = 1;
-        EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev), HUNMIN_KEY_CANDIDATE_SELECT)
+        EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev),
+                  HUNMIN_KEY_CANDIDATE_SELECT)
             << "F2 with only one shown row is not a selection";
         ev.id = HUNMIN_KEY_TEXT;
         ev.base = '2';
-        EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev), HUNMIN_KEY_CANDIDATE_SELECT);
+        EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev),
+                  HUNMIN_KEY_CANDIDATE_SELECT);
     }
     Teardown();
 
@@ -2070,11 +2085,9 @@ TEST_F(SuggestionTest, LatinOnCandidatesV2AndModeSwitch) {
     ASSERT_FALSE(s.suggestRows.empty());
     int helloRow = -1;
     for (size_t i = 0; i < s.suggestRows.size(); ++i)
-        if (s.suggestRows[i] == "receive")
-            helloRow = (int)i;
+        if (s.suggestRows[i] == "receive") helloRow = (int)i;
     std::string rowsDump;
-    for (const auto &r : s.suggestRows)
-        rowsDump += "[" + r + "]";
+    for (const auto &r : s.suggestRows) rowsDump += "[" + r + "]";
     ASSERT_GE(helloRow, 0) << "recieve correction offers receive, rows=" << rowsDump;
     for (const auto &line : s.suggestDisplayRows)
         EXPECT_NE(line.find(L'%'), std::wstring::npos);
@@ -2084,12 +2097,10 @@ TEST_F(SuggestionTest, LatinOnCandidatesV2AndModeSwitch) {
         ASSERT_TRUE(rv.ok);
         uint64_t maxSid = 0;
         for (const auto &rec : rv.records)
-            if (rec.v1.sid > maxSid)
-                maxSid = rec.v1.sid;
+            if (rec.v1.sid > maxSid) maxSid = rec.v1.sid;
         const hunmin_suggestion_record_v2 *typo = nullptr;
         for (const auto &rec : rv.records)
-            if (!typo && rec.v1.sid == maxSid && rec.v1.ok[0] == 't')
-                typo = &rec;
+            if (!typo && rec.v1.sid == maxSid && rec.v1.ok[0] == 't') typo = &rec;
         ASSERT_NE(typo, nullptr) << "Latin typo row recorded in latest round";
         EXPECT_STREQ("latin", typo->v1.mode);
         EXPECT_STREQ("sin3-p2-basic", typo->v1.lay);
@@ -2135,8 +2146,7 @@ TEST_F(SuggestionTest, LatinOnCandidatesV2AndModeSwitch) {
     ASSERT_TRUE(s.suggestActive);
     int row = -1;
     for (size_t i = 0; i < s.suggestRows.size(); ++i)
-        if (s.suggestRows[i] == "hello")
-            row = (int)i;
+        if (s.suggestRows[i] == "hello") row = (int)i;
     ASSERT_GE(row, 0) << "opposite Latin hello offered in Hangul layer";
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, row));
     EXPECT_EQ(utf8(ctx->compositionText), std::string("hello "));
@@ -2188,8 +2198,7 @@ TEST_F(SuggestionTest, LatinCommitUnitGatingWordUnitAndSyllable) {
     ASSERT_TRUE(s.suggestActive) << "word unit holds the Latin word and offers receive";
     int row = -1;
     for (size_t i = 0; i < s.suggestRows.size(); ++i)
-        if (s.suggestRows[i] == "receive")
-            row = (int)i;
+        if (s.suggestRows[i] == "receive") row = (int)i;
     ASSERT_GE(row, 0);
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, row));
     EXPECT_EQ(utf8(ctx->compositionText), std::string("receive "));
@@ -2208,7 +2217,8 @@ TEST_F(SuggestionTest, LatinOffIdentityNoLatinCandidates) {
     TypeSug("helo");
     EXPECT_FALSE(Snap().suggestActive) << "OFF Latin layer presents no candidates";
     EXPECT_EQ(Snap().suggestEngineCount, 0);
-    EXPECT_EQ(utf8(ctx->compositionText), std::string("")) << "OFF Latin passthrough leaves document text to the host";
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(""))
+        << "OFF Latin passthrough leaves document text to the host";
 #ifdef HUNMIN_SUGGESTION_RECORD
     EXPECT_FALSE(ReadRing().ok) << "OFF Latin layer writes no FE25 record";
 #endif
@@ -2241,11 +2251,9 @@ TEST_F(SuggestionTest, MixedStemParticleCandidateOnAndOff) {
     ASSERT_TRUE(s.suggestActive) << "mixed candidate row is shown on the TSF surface";
     int mixedRow = -1;
     for (size_t i = 0; i < s.suggestRows.size(); ++i)
-        if (s.suggestRows[i] == std::string(kSampleEun))
-            mixedRow = (int)i;
+        if (s.suggestRows[i] == std::string(kSampleEun)) mixedRow = (int)i;
     std::string rowsDump;
-    for (const auto &r : s.suggestRows)
-        rowsDump += "[" + r + "]";
+    for (const auto &r : s.suggestRows) rowsDump += "[" + r + "]";
     ASSERT_GE(mixedRow, 0) << "samplejgs offers sample\xEC\x9D\x80, rows=" << rowsDump;
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, mixedRow));
     EXPECT_EQ(utf8(ctx->compositionText), std::string(kSampleEun) + " ");
@@ -2300,7 +2308,8 @@ TEST_F(SuggestionTest, UserDictionaryLoadedAtLayerRebuild) {
     BeginSug("sin3-p2-basic");
     HunminTsfSnapshot s = Snap();
     ASSERT_TRUE(s.layer);
-    EXPECT_EQ(hunmin_buffered_preedit_english_valid(s.layer, "mycustomword"), 1) << "user dictionary loaded read-only at layer rebuild";
+    EXPECT_EQ(hunmin_buffered_preedit_english_valid(s.layer, "mycustomword"), 1)
+        << "user dictionary loaded read-only at layer rebuild";
     Teardown();
 }
 
@@ -2320,8 +2329,7 @@ TEST_F(SuggestionTest, QueuedCandidateBackspaceUndoneDiscardsPending) {
     ASSERT_TRUE(rv.ok);
     const hunmin_suggestion_record_v2 *undone = nullptr;
     for (const auto &rec : rv.records)
-        if (strcmp(rec.v1.oc, "backspace-undone") == 0)
-            undone = &rec;
+        if (strcmp(rec.v1.oc, "backspace-undone") == 0) undone = &rec;
     ASSERT_NE(undone, nullptr) << "queued selection removed by Backspace settles backspace-undone";
     EXPECT_STREQ("none", undone->mc);
     EXPECT_TRUE(undone->v1.has_sd);
@@ -2462,8 +2470,7 @@ TEST_F(SuggestionTest, NullThreadFocusLossParksMixedWorkQuietlyAndPublishesOnRet
         Flush();
         s = Snap();
         for (size_t i = 0; i < s.suggestRows.size(); ++i)
-            if (s.suggestRows[i] == std::string(kSampleEun))
-                mixedRow = (int)i;
+            if (s.suggestRows[i] == std::string(kSampleEun)) mixedRow = (int)i;
         if (mixedRow >= 0)
             break;
         Sleep(5);
@@ -2504,7 +2511,8 @@ TEST_F(SuggestionTest, FocusLossThenDifferentDocumentDoesNotInheritContextRing) 
     svc->OnTestKeyDown(ctx2, 'K', 0, &eat);
     svc->OnKeyDown(ctx2, 'K', 0, &eat);
     ASSERT_TRUE(Snap().suggestActive);
-    EXPECT_NEAR(CandidateScoreOf(kGada), baseline, 1e-9) << "old document context ring has no effect in the new document";
+    EXPECT_NEAR(CandidateScoreOf(kGada), baseline, 1e-9)
+        << "old document context ring has no effect in the new document";
 
     // Returning to A restores A's preserved layer/word/candidate state; B's
     // input did not contaminate it.
@@ -2539,7 +2547,8 @@ TEST_F(SuggestionTest, NullThreadFocusLossRetainsSelectedPendingUntilReturn) {
     EXPECT_EQ(utf8(ctrl_.doc()), before) << "focus loss must not write the queued span";
     Flush();
     EXPECT_EQ(utf8(ctrl_.doc()), before) << "flush while unfocused must not write";
-    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore) << "temporary focus loss must not refuse the drain";
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore)
+        << "temporary focus loss must not refuse the drain";
 
     ASSERT_EQ(tm->SetFocus(dm), S_OK);
     svc->OnSetFocus(dm, nullptr);
@@ -2547,7 +2556,8 @@ TEST_F(SuggestionTest, NullThreadFocusLossRetainsSelectedPendingUntilReturn) {
     EXPECT_NE(utf8(ctrl_.doc()), before) << "the drain completes on return";
     EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore);
     Flush();
-    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore) << "a repeated flush never settles twice";
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore)
+        << "a repeated flush never settles twice";
 #ifdef HUNMIN_SUGGESTION_RECORD
     {
         RingView r = ReadRing();
@@ -2690,7 +2700,8 @@ TEST_F(SuggestionTest, DispatchFocusGuardDefersPendingCandidateDrainUntilReturn)
     Flush();
     EXPECT_EQ(utf8(ctrl_.doc()), beforeDoc) << "focus-guarded dispatch wrote nothing while unfocused";
     EXPECT_EQ(ctrl_.writeCount(), writesBefore) << "parked candidate drain never ran while unfocused";
-    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore) << "temporary focus guard must not refuse the preserved drain";
+    EXPECT_EQ(Snap().suggestRefusedDeliveries, refusedBefore)
+        << "temporary focus guard must not refuse the preserved drain";
     EXPECT_EQ(Snap().display, before.display);
 
     ASSERT_EQ(tm->SetFocus(dm), S_OK);
@@ -2816,8 +2827,7 @@ TEST_F(SuggestionTest, StaleSelectQueuedDrainFocusCleanupSettlesOriginalPendingR
         ASSERT_TRUE(before.ok);
         bool sawPending = false;
         for (const auto &rec : LatestRound(before))
-            if (std::string(rec.oc) == "pending")
-                sawPending = true;
+            if (std::string(rec.oc) == "pending") sawPending = true;
         ASSERT_TRUE(sawPending) << "fixture: the original round is pending";
     }
     const std::string keyPath = RingDir() + "\\suggestion-key";
@@ -2842,7 +2852,8 @@ TEST_F(SuggestionTest, StaleSelectQueuedDrainFocusCleanupSettlesOriginalPendingR
     const auto latest = LatestRound(after);
     ASSERT_FALSE(latest.empty());
     for (const auto &rec : latest)
-        EXPECT_STREQ("unknown", rec.oc) << "focus-loss cleanup settled the original pending round, not left it pending";
+        EXPECT_STREQ("unknown", rec.oc)
+            << "focus-loss cleanup settled the original pending round, not left it pending";
     Teardown();
 #else
     GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
@@ -2912,7 +2923,8 @@ TEST_F(SuggestionTest, ParkedDocumentTeardownEndsCompositionAndSettlesPending) {
             svc->ApplyConfigStore();
         else
             svc->Deactivate();
-        EXPECT_EQ(ctx->compositionEnds, aEnds + 1) << "parked composition ended on explicit teardown";
+        EXPECT_EQ(ctx->compositionEnds, aEnds + 1)
+            << "parked composition ended on explicit teardown";
         EXPECT_FALSE(ctx->compositionActive);
 #ifdef HUNMIN_SUGGESTION_RECORD
         {
@@ -2928,6 +2940,7 @@ TEST_F(SuggestionTest, ParkedDocumentTeardownEndsCompositionAndSettlesPending) {
         Teardown();
     }
 }
+
 
 /* FE27/FE23 (#509): a parked interim consumed-BackSpace restore-only marker
  * belongs to its own pending write, not to service-global state. A normal
@@ -2972,8 +2985,10 @@ TEST_F(SuggestionTest, ParkedInterimRestoreOnlyFlagStaysWithItsOwnPendingWrite) 
     Flush();
     RingView rb = ReadRing();
     ASSERT_TRUE(rb.ok);
-    EXPECT_GT(rb.header.write_seq, seqBeforeB) << "document B's normal settlement consumed document A's restore-only bit";
-    EXPECT_STREQ("pending", Latest(rb).oc) << "document B's normal settlement writes its own pending round";
+    EXPECT_GT(rb.header.write_seq, seqBeforeB)
+        << "document B's normal settlement consumed document A's restore-only bit";
+    EXPECT_STREQ("pending", Latest(rb).oc)
+        << "document B's normal settlement writes its own pending round";
 
     /* Return to A: its parked BackSpace write still carries restore-only true,
      * so the old round settles without writing a new pending round. B's own
@@ -2985,8 +3000,10 @@ TEST_F(SuggestionTest, ParkedInterimRestoreOnlyFlagStaysWithItsOwnPendingWrite) 
     Flush();
     RingView ra = ReadRing();
     ASSERT_TRUE(ra.ok);
-    EXPECT_EQ(ra.header.write_seq, seqBeforeA) << "document A's parked BackSpace lost its own restore-only bit";
-    EXPECT_STREQ("pending", Latest(ra).oc) << "returning to A must not settle B's owner-scoped pending round";
+    EXPECT_EQ(ra.header.write_seq, seqBeforeA)
+        << "document A's parked BackSpace lost its own restore-only bit";
+    EXPECT_STREQ("pending", Latest(ra).oc)
+        << "returning to A must not settle B's owner-scoped pending round";
 
     tm->SetFocus(nullptr);
     dmB->Release();
@@ -3059,8 +3076,10 @@ TEST_F(SuggestionTest, SameDocumentViewSwitchRebindsSuggestionContext) {
     svc->OnKeyDown(ctx2, 'K', 0, &d);
     Flush();
     ASSERT_TRUE(Snap().suggestActive);
-    EXPECT_EQ(ctx->sessionCount, oldSessions) << "the old view received no caret/window session after reconciliation";
-    EXPECT_GT(ctx2->sessionCount, newSessions) << "the suggestion window anchors to the reconciled view";
+    EXPECT_EQ(ctx->sessionCount, oldSessions)
+        << "the old view received no caret/window session after reconciliation";
+    EXPECT_GT(ctx2->sessionCount, newSessions)
+        << "the suggestion window anchors to the reconciled view";
     ctx2->Release();
     Teardown();
 }
