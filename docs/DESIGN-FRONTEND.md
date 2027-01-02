@@ -888,11 +888,17 @@ Current FE23 mechanism across the frontends (implementation record:
   republishes the preserved preedit/candidate view; explicit reset/deactivate and
   secure/config teardown still use `focusChange` flush+reset. Per-state
   `hunmin_suggest_state_*` snapshots isolate legacy Hanja lists across contexts.
-- **IBus** retains per-engine `hunmin_state` layer/snapshots/candidate/context on
-  `focus_out` (clearing only published preedit/candidate presentation) and
-  republishes on `focus_in`; explicit `reset` still flushes then resets and secure
-  teardown still resets. Each engine's `hunmin_suggest_state_*` snapshot isolates
-  legacy Hanja state across engine objects.
+- **IBus** uses the safe focus boundary, not park/restore: the global engine shares
+  one `hunmin_state` across input contexts and the IBus 1.5.26 build floor has no
+  client identity on `focus_in` (`focus_in_id`/`object_path` arrived in 1.5.27), so
+  retaining the layer let one client's composition be restored into another (the D3
+  candidate lane measured `kfs{F9}{Return}` as `TEXT:간간`). `focus_out` flushes the
+  in-flight word to the outgoing client and resets layer/snapshots/candidate/context;
+  `focus_in` resets any orphaned state without committing it to the new client and
+  republishes only the mode label. Explicit `reset` is the same flush+reset boundary
+  and secure teardown still resets. Same-editor retention can return behind an
+  input-context identity check. Legacy Hanja state is reset with the layer rather than
+  parked across clients.
 
 ## 9. Wording
 

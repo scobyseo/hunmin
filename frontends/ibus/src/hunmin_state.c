@@ -841,33 +841,6 @@ void hunmin_state_reset(hunmin_state *s) {
     emit_preedit(s);
 }
 
-void hunmin_state_focus_out(hunmin_state *s) {
-    if (!s) return;
-    if (s->legacy_suggest) {
-        hunmin_suggest_state_free(s->legacy_suggest);
-        s->legacy_suggest = NULL;
-    }
-    s->legacy_suggest = hunmin_suggest_state_save(s->ctx);
-    /* Clear only what the host was shown; the layer, snapshots, conversion
-     * session, candidate view/pending round and context ring stay intact. */
-    if (s->sink.preedit) s->sink.preedit(s->sink.user, "", 0);
-    if (s->sink.candidates) s->sink.candidates(s->sink.user, 0);
-}
-
-void hunmin_state_focus_in(hunmin_state *s) {
-    if (!s) return;
-    if (s->legacy_suggest) {
-        hunmin_suggest_state_restore(s->ctx, s->legacy_suggest);
-        hunmin_suggest_state_free(s->legacy_suggest);
-        s->legacy_suggest = NULL;
-    } else if (s->ctx) {
-        hunmin_suggest_cancel(s->ctx);
-    }
-    emit_preedit(s);
-    if (s->sink.candidates)
-        s->sink.candidates(s->sink.user, hunmin_state_candidates_open(s));
-}
-
 int hunmin_state_candidates_open(const hunmin_state *s) {
     return s && hunmin_candidate_frontend_candidates_open(s->cand);
 }
