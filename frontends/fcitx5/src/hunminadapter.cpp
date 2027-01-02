@@ -448,7 +448,11 @@ public:
             mixed_->alive = false;
         }
         /* Invalidate/cancel the shared pending request while cf is still alive
-         * for an in-flight worker bridge call, then join before freeing cf. */
+         * for an in-flight worker bridge call, then join before freeing cf.
+         * HunminState teardown is not a temporary focus loss: unhook the layer
+         * first, and let hunmin_candidate_frontend_free() settle any open FE25
+         * suggestion round as unknown before freeing (FE23/FE25 implicit
+         * teardown). This destructor never commits the composing word. */
         if (cand_) hunmin_candidate_frontend_bind_layer(cand_, nullptr);
         stopMixed();
         if (cand_) {
