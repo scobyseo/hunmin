@@ -103,6 +103,10 @@ class OverlayActivity : AppCompatActivity() {
         val candidates = intent?.getStringArrayExtra(EXTRA_HANJA_CANDIDATES) ?: return finish()
         val details = intent?.getStringArrayExtra(EXTRA_HANJA_DETAILS) ?: return finish()
         val reverse = intent?.getBooleanExtra(EXTRA_HANJA_REVERSE, false) ?: false
+        // FE23/FE27 origin token: echo the editor/round token back on every
+        // broadcast so the service can drop a late result for another editor.
+        val originEditor = intent?.getLongExtra(EXTRA_HANJA_ORIGIN_EDITOR, 0L) ?: 0L
+        val originRound = intent?.getLongExtra(EXTRA_HANJA_ORIGIN_ROUND, 0L) ?: 0L
 
         Log.d(TAG, "showHanjaDialog preedit=$preedit, candidates=${candidates.size}")
 
@@ -131,6 +135,8 @@ class OverlayActivity : AppCompatActivity() {
             sendBroadcast(Intent(ACTION_HANJA_STEP).apply {
                 setPackage(packageName)
                 putExtra(EXTRA_HANJA_STEP, delta)
+                putExtra(EXTRA_HANJA_ORIGIN_EDITOR, originEditor)
+                putExtra(EXTRA_HANJA_ORIGIN_ROUND, originRound)
             })
             finish()
         }
@@ -158,6 +164,8 @@ class OverlayActivity : AppCompatActivity() {
                     putExtra(EXTRA_SELECTED_HANJA, selected)
                     putExtra(EXTRA_SELECTED_INDEX, which)
                     putExtra(EXTRA_HANJA_REVERSE, reverse)
+                    putExtra(EXTRA_HANJA_ORIGIN_EDITOR, originEditor)
+                    putExtra(EXTRA_HANJA_ORIGIN_ROUND, originRound)
                 }
                 sendBroadcast(result)
                 finish()
@@ -168,7 +176,11 @@ class OverlayActivity : AppCompatActivity() {
                 // Back/cancel is FE21's one-gesture undo. A selection or a step
                 // already told the service what to do, so neither is cancelled.
                 if (!selectionSent) {
-                    sendBroadcast(Intent(ACTION_HANJA_CANCELLED).apply { setPackage(packageName) })
+                    sendBroadcast(Intent(ACTION_HANJA_CANCELLED).apply {
+                        setPackage(packageName)
+                        putExtra(EXTRA_HANJA_ORIGIN_EDITOR, originEditor)
+                        putExtra(EXTRA_HANJA_ORIGIN_ROUND, originRound)
+                    })
                 }
                 finish()
             }
@@ -1103,6 +1115,8 @@ class OverlayActivity : AppCompatActivity() {
         const val EXTRA_HANJA_CANDIDATES = "candidates"
         const val EXTRA_HANJA_DETAILS = "details"
         const val EXTRA_HANJA_REVERSE = "reverse"
+        const val EXTRA_HANJA_ORIGIN_EDITOR = "hanja_origin_editor"
+        const val EXTRA_HANJA_ORIGIN_ROUND = "hanja_origin_round"
         const val EXTRA_TOAST_TEXT = "text"
 
         // Section to open on, when the caller wants somewhere deeper than the
