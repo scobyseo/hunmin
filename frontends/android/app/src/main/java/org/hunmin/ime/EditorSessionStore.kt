@@ -46,10 +46,12 @@ internal data class StartInputDecision<S>(
  * - `restarting=true` with an active session keeps that exact session
  *   (AOSP same-editor restart; no onFinishInput preceded it).
  * - `restarting=false` parks the current session under its key (unless it is
- *   a non-restarting replacement of the same key, which is retired) and
- *   either restores a retained session for the new key or creates a fresh one.
+ *   a non-restarting replacement of the same key or `discardActive` is set for
+ *   secure teardown, which retire it) and either restores a retained session
+ *   for the new key or creates a fresh one.
  * - `finishInput()` parks the active session for a possible return; it does
- *   not close it.
+ *   not close it. `finishInput(retain = false)` discards it instead and
+ *   returns it for closing (secure-field reset / teardown).
  * - `closeAll()` returns every live session exactly once for teardown.
  */
 internal class EditorSessionStore<S>(
@@ -78,6 +80,7 @@ internal class EditorSessionStore<S>(
     fun startInput(
         key: EditorKey,
         restarting: Boolean = false,
+        discardActive: Boolean = false,
         create: () -> S,
     ): StartInputDecision<S> {
         val retired = ArrayList<S>()
@@ -105,6 +108,10 @@ internal class EditorSessionStore<S>(
                 // A non-restarting start on the same key is a new session, not
                 // the retained one; the old active session is replaced.
                 retired.add(old)
+            } else if (discardActive) {
+                // FE23 secure-field reset / explicit teardown: discard the old
+                // session instead of parking it.
+                retired.add(old)
             } else if (oldKey != null) {
                 retained[oldKey] = old
             } else {
@@ -124,15 +131,24 @@ internal class EditorSessionStore<S>(
         )
     }
 
-    /** Park the active session for a possible return; never retires it. */
-    fun finishInput(): List<S> {
+    /**
+     * Park the active session for a possible return (FE23 retention), or with
+     * [retain] false discard it without parking (FE23 secure-field reset /
+     * explicit teardown: preserved state is discarded, never restored).
+     * Returns the sessions the caller must close exactly once.
+     */
+    fun finishInput(retain: Boolean = true): List<S> {
         val retired = ArrayList<S>()
         val old = active
         val oldKey = activeKey
         active = null
         activeKey = null
         if (old != null) {
-            if (oldKey != null) retained[oldKey] = old else retired.add(old)
+            when {
+                !retain -> retired.add(old)
+                oldKey != null -> retained[oldKey] = old
+                else -> retired.add(old)
+            }
         }
         trimToCapacity(retired)
         return retired

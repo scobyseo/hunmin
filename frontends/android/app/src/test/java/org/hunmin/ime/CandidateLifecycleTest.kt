@@ -215,6 +215,58 @@ class CandidateLifecycleTest {
     }
 
     @Test
+    fun retiredSessionSettlesItsParkedRoundAsUnknownBeforeClearingTheHandle() {
+        val h = handle(21uL)
+        val state = CandidateEditorState(
+            secure = false, hanjaSuspended = false, shown = shown, handle = h,
+        )
+        val boundaries = ArrayList<Triple<RoundHandle, String?, ULong>>()
+        val ingests = ArrayList<ULong>()
+        val cleared = settleRetiredEditorState(
+            state,
+            writerActive = true,
+            eventUs = 4_200uL,
+            roundBoundary = { h2, word, us -> boundaries.add(Triple(h2, word, us)) },
+            ingest = { us -> ingests.add(us) },
+        )
+        // FE23 implicit teardown / FE25 owner settlement: roundBoundary(handle,
+        // null, us) + ingest(us), then the handle and chip list are cleared.
+        assertEquals(1, boundaries.size)
+        assertSame(h, boundaries[0].first)
+        assertEquals(null, boundaries[0].second)
+        assertEquals(4_200uL, boundaries[0].third)
+        assertEquals(listOf(4_200uL), ingests)
+        assertNull("handle cleared", cleared.handle)
+        assertTrue("shown list cleared", cleared.shown.isEmpty())
+
+        // Writer inactive (flag OFF/opt-in OFF): no command issued, handle
+        // still cleared so it cannot outlive the layer.
+        val inactiveBoundaries = ArrayList<RoundHandle>()
+        val inactiveIngests = ArrayList<ULong>()
+        val inactive = settleRetiredEditorState(
+            state,
+            writerActive = false,
+            eventUs = 4_300uL,
+            roundBoundary = { h2, _, _ -> inactiveBoundaries.add(h2) },
+            ingest = { us -> inactiveIngests.add(us) },
+        )
+        assertTrue(inactiveBoundaries.isEmpty())
+        assertTrue(inactiveIngests.isEmpty())
+        assertNull(inactive.handle)
+
+        // No open round: no writer calls.
+        val none = settleRetiredEditorState(
+            CandidateEditorState(shown = shown, handle = null),
+            writerActive = true,
+            eventUs = 4_400uL,
+            roundBoundary = { _, _, _ -> error("no handle to settle") },
+            ingest = { error("no handle to ingest") },
+        )
+        assertTrue(none.shown.isEmpty())
+        assertNull(none.handle)
+    }
+
+    @Test
     fun closeJoinsAnInFlightPrepareBeforeCtxCanBeFreed() {
         val exec = CandidatePrepareExecutor()
         val started = CountDownLatch(1)

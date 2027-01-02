@@ -27,24 +27,43 @@ the SPEC carries only current-state text.
   returns one of `KEEP_ACTIVE`, `RESTORE_RETAINED` or `NEW_EDITOR`.
 - `onStartInput(restarting=true)` with the same editor is `KEEP_ACTIVE`: the
   hardware/touch adapters, #509 BackSpace snapshots, candidate lifecycle state,
-  hint/secure/mode fields and voice field id stay in the active `EditorSession`;
-  no new layer is created and no old context is overwritten.
+  hint/secure/mode fields and live session token stay in the active
+  `EditorSession`; no new layer is created and no old context is overwritten.
 - `onFinishInput` parks the active session rather than closing it; the service
   deliberately does not call `super.onFinishInput()` while retaining, because
   the base implementation calls `finishComposingText()` and would commit or
-  duplicate the composition on return. `onWindowHidden` likewise retains state.
+  duplicate the composition on return. `onWindowHidden` likewise retains
+  composition/candidate state for a temporary switch, but cancels the FE25
+  ingest timer and keypad gesture runnables while hidden (FE27 E7); the timer
+  re-arms on `onWindowShown`/re-attach. Voice capture is cancelled on hide,
+  finish, destroy and editor switch.
+- Secure-field teardown (FE23): a secure session is purged and discarded on
+  `onFinishInput` (`finishInput(retain = false)`) or when switching away from
+  it, never parked; the writer secure gate is set before the active slot is
+  cleared so it stays fail-closed.
 - A new editor gets fresh isolated state (fresh touch layer, fresh candidate
-  lifecycle, cleared touch context ring). Returning to a retained editor
-  restores its session and candidate snapshot and republishes preedit/candidate
-  UI on the current connection. `HunminAdapter.parkMixedWork()` stops deferred
-  mixed work while a layer is parked; `close()` is idempotent.
+  lifecycle, cleared touch context ring, reset keypad transient page/shift/
+  gesture state). Returning to a retained editor restores its session and
+  candidate snapshot, writes its `hangulMode` back to the remembered mode
+  preference, and republishes preedit/candidate UI on the current connection.
+  `HunminAdapter.parkMixedWork()` stops deferred mixed work while a layer is
+  parked; `close()` is idempotent.
 - Explicit retirement/eviction/`onDestroy`, secure entry and non-restarting
   replacement close adapters exactly once, cancel/join old touch deferred work
-  and settle/clear old candidate state before freeing. `CandidateEditorState`
+  and settle/clear old candidate state before freeing. A retired/evicted
+  session's parked open FE25 round is settled as `unknown` through
+  `roundBoundary(handle, null, eventUs)` + `ingest(eventUs)` before its handle
+  is cleared (`settleRetiredEditorState`). `CandidateEditorState`
   (`snapshotEditor`/`restoreEditor`/`resetEditorState`) separates per-editor
   candidate lifecycle state from context-level prepare state.
+- FE8 2027-01-01 origin binding: voice captures the live session token,
+  `EditorKey` and exact `InputConnection` at start (`VoiceOrigin`) and commits
+  only if all three still match; Hanja overlay intents carry the editor token
+  and conversion round token, echoed on every broadcast, and mismatched or
+  missing tokens drop (FE27 E5).
 - Tests: `EditorSessionStoreTest`, `EditorSwitchContinuationTest`,
-  `CandidateLifecycleTest` (tier `engine-android-e1`).
+  `CandidateLifecycleTest`, `LifecycleGuardsTest`, `KeypadModelTest` (tier
+  `engine-android-e1`).
 
 ### TSF (`DocState`, `DeliveryState`, document switching)
 

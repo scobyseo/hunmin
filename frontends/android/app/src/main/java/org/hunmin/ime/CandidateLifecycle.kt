@@ -197,6 +197,31 @@ internal class CandidateLifecycle {
     }
 }
 
+/**
+ * FE23 implicit teardown / FE25 one-owner settlement for a session being
+ * retired, evicted or closed: before its state is freed, an open parked
+ * suggestion round is settled against its owner as `unknown` (no final word
+ * is available on teardown) when the writer is active, then the handle is
+ * cleared. Calls the writer's existing `roundBoundary(handle, null, eventUs)`
+ * + `ingest(eventUs)` API; when the writer is inactive (build flag OFF,
+ * opt-in OFF, secure) no writer command is issued, but the handle is still
+ * cleared so it cannot be used after the layer is freed.
+ */
+internal fun settleRetiredEditorState(
+    state: CandidateEditorState,
+    writerActive: Boolean,
+    eventUs: ULong,
+    roundBoundary: (RoundHandle, String?, ULong) -> Unit,
+    ingest: (ULong) -> Unit,
+): CandidateEditorState {
+    val handle = state.handle
+    if (handle != null && writerActive) {
+        roundBoundary(handle, null, eventUs)
+        ingest(eventUs)
+    }
+    return state.copy(shown = emptyList(), handle = null)
+}
+
 /** Outcome of one Hanja ACTION_HANJA_STEP broadcast (#463 §2.3). */
 internal data class HanjaStepDecision(val resume: Boolean, val nextCount: Int)
 

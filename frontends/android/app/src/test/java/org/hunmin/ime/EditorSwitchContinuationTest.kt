@@ -95,7 +95,7 @@ class EditorSwitchContinuationTest {
                     it.adapter.parkMixedWork()
                 }
             }
-            val decision = store.startInput(key, restarting, create)
+            val decision = store.startInput(key, restarting = restarting, create = create)
             retire(decision.retired)
             when (decision.action) {
                 StartInputAction.KEEP_ACTIVE -> Unit
