@@ -290,9 +290,11 @@ class CandidateLifecycleTest {
         assertTrue("worker started", started.await(2, TimeUnit.SECONDS))
         val closer = Thread {
             exec.close()
-            closeReturned.countDown()
-            // Service frees layers/ctx only after close returns.
+            // Set before releasing the waiter so the assertion below cannot
+            // race the closer thread between countDown and the flag write.
             freed.set(true)
+            // Service frees layers/ctx only after close returns.
+            closeReturned.countDown()
         }
         closer.start()
         // close() must wait for the in-flight task, not time out and return.
