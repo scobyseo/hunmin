@@ -1242,13 +1242,34 @@ If a pending record has no in-memory `suggestion_us` (legacy-path write or recov
 fallback is `suggestion_us = stored_t*1000` (1 ms precision, deterministic, no clock
 call); a timestamp earlier than `suggestion_us` clamps `dt`/`sd` to 0.
 
+**2027-01-01 FE25 amendment — owner-scoped pending rounds (implementation; no
+schema/field/ring/version change).** An open round has one owner and one round token
+(`sid`). The C writer keeps a bounded table (8 owners, up to 8 seqs each) of pending
+rounds keyed by owner; `hunmin_suggestion_write_at_v2_owner`,
+`hunmin_suggestion_write_round_at_v2_owner`,
+`hunmin_suggestion_round_boundary_at_v2_owner` and
+`hunmin_suggestion_round_boundary_v2_owner` act only on the named owner/round. The
+legacy owner-less C calls (`write_at`/`write_at_v2`/`write_round_at_v2`/`round_boundary`)
+remain single-owner wrappers using owner 0. The implicit new-round boundary above is
+per-owner: another owner's pending round is never settled or merged; the owner's
+previous round settles `unknown` preserving `sd` before its new round writes. Selection
+settles only the other members of that same round as `not-chosen`. A new owner when the
+table is full evicts the oldest owner's round as `unknown`; session end, secure entry
+and disable still settle every pending round `unknown` preserving `sd`. On Kotlin,
+`write(input, suggestionUs, wallMs, owner = 0uL)` and
+`roundBoundary(finalWord, eventUs, sid = null)` add the same scoping (null `sid` keeps the
+legacy owner-0 wrapper); `select` settles only same-round members; the command queue
+writes with `owner = handle.sid`, passes `handle.sid` to `roundBoundary`/`tap`, and
+`finishInput` settles the most recently opened owner round only (another service hook
+is required to name a parked editor's round explicitly).
+
 Kotlin (`frontends/android/app/src/suggestionRecord/java/org/hunmin/ime/SuggestionRecordWriter.kt`):
 ```kotlin
 data class WriteResult(val seq: ULong, val ok: Boolean, val status: Int = 0,
                        val epoch: ULong = 0uL)
-fun write(input: SuggestionInput, suggestionUs: ULong, wallMs: ULong): WriteResult
+fun write(input: SuggestionInput, suggestionUs: ULong, wallMs: ULong, owner: ULong = 0uL): WriteResult
 fun select(seq: ULong, sdMs: ULong?, eventUs: ULong): Int
-fun roundBoundary(finalWord: String?, eventUs: ULong): Int
+fun roundBoundary(finalWord: String?, eventUs: ULong, sid: ULong? = null): Int
 fun setSecureField(value: Boolean, eventUs: ULong)
 fun setEnabled(value: Boolean, eventUs: ULong)
 fun shutdown(eventUs: ULong)
@@ -3913,3 +3934,42 @@ This addendum extends the record contract for the FE24/FE25 Latin composing laye
   - A Latin completion keeps the existing completion consistency: `ok=completion`, `cause=none`, `eu=none`, `ei=255`, `ep=none`, `ew=0`, `ed=0` (e.g. `opencod`->`opencode`, `/qu`->`/quit`).
   - A Latin correction/typo uses `ok=typo`, `eu=key`, `ei` the 0-based index in the typed key/character sequence (one key per Latin character, including `/`), `ew` the typed whole-word key count (`candidate_typed_key_count`: `helo`=4, `/qiot`=5), `ep` derived as existing, and `ed` the edit count (live radius 1 emits `ed=1`; valid 1–2 or 255 for unknown). Causes use the same closed enum and mapping: adjacency key substitutions -> `physical-neighbour` (physical) / `onscreen-neighbour` (onscreen); adjacent swap -> `transposition-rollover` with `ei` the lower index (e.g. `/qiot`->`/quit`: `ei=2`, `ew=5`, `ep=middle`, `ed=1`); missing intended key -> `omission` with `ei` the insertion position 0..`ew` (e.g. `helo`->`hello`: `ei=3`, `ew=4`, `ep=late`, `ed=1`); extra typed key -> `insertion`; repeated key -> `doubling`; low-frequency layout key -> `rare-key-recall`; unclassifiable -> `unknown` (with `eu=none` if unobserved). `digit-in-word`/`space-in-word`/`eu=syllable` remain the Korean dubeolsik word-split cases and are not emitted for Latin corrections. C, Kotlin and Python writers/readers and the fixture pin the same mapping and consistency rules; the reader report uses the same `by_cause`/`ew_stats`/`ed_stats` dimensions.
 - **Hashing/mode:** Latin word hashes use the same NF/HMAC (`NF` leaves Latin bytes unchanged); `th` is the typed Latin word at suggestion, `sh` the candidate, `fh` final observed word. `rk`/`on` are the displayed rank/count; `mc` records Latin<->Hangul switches in both directions, `none` for same-language selection and pending rounds. Latin typed boundaries/chosen words do not enter the Korean M1 context ring.
+
+
+## FE27 E9/E11 exception fixes (2027-01-01)
+
+**Stale pending rows after process death (E9/E7).** Record schema v1/v2, field
+order and ring layout are unchanged. A pending row is owned by the session whose
+process wrote it; the shared C session (`frontends/common/suggestion/suggestion.c`)
+and the Android writer (`SuggestionRecordWriter`) track the current process's
+owned pending seqs in memory. On the first write of a new session/writer, and
+when ingest reads the ring, any pending row not in that in-memory set whose
+session id `s` differs from the current session id (or whose `wt` predates this
+process/session start within the same-second `s` collision) is a dead/previous
+session's row: it is settled `unknown` with `dt = UINT64_MAX` (sentinel, no
+wall-clock duration is invented), preserving `sd` for a selected-uncommitted
+carrier. Pending siblings of a selected carrier in a recovered multi-candidate
+round settle `not-chosen` with `dt` equal to the carrier's `sd` so the round
+remains ingest-valid; an unselected multi-candidate stale round settles every
+pending member `unknown`. Expired rows are left to the existing expiry walk so
+`dropped_expired` keeps its documented `wt`/`last_wall_ms` basis. Recovered rows
+are final, so a later settle/select from another session is rejected stale and
+cannot attribute that editor's final word to them; the stale round no longer
+blocks ingest of later rounds. Writer-owned pending rows are untouched.
+
+**Monotonic durations versus wall timestamps (E11).** Record `t`/`dt`/`sd` and
+`lat` are durations and use the shared session's monotonic clock only: C
+`hunmin_session_now_us` (`CLOCK_MONOTONIC` / Windows QPC) and Android
+`TraceSession.nowUs` (`System.nanoTime`). Explicit `suggestion_us`/`event_us`
+differences are used everywhere without reading a clock. Wall-clock ms is
+reserved for schema timestamps and anchors: `s` (session id), `wt`,
+ring-header `last_wall_ms` expiry (monotonicised with `max`), and state
+`updated_wall_ms` decay. The Kotlin writer lock wait now measures its deadline
+with `System.nanoTime`, so a wall-clock step during contention cannot lengthen or
+shorten the timeout; the C lock wait is already monotonic. Regression tests:
+`suggestion-ring-test` (`test_stale_pending_startup_reconciliation`,
+`test_durations_ignore_wall_clock_jumps`) and
+`SuggestionRecordWriterTest` (`stalePendingFromPreviousSessionReconcilesUnknownAndDoesNotBlock`,
+`ingestOnlyOpenReconcilesStalePendingWithoutBlocking`,
+`crashedSelectionReconcilesMultiRoundIngestValid`,
+`wallClockJumpDoesNotDistortDurationsAndLockUsesMonotonicTimeout`).

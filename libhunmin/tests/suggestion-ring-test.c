@@ -137,6 +137,36 @@ static int capture_sink(void *user, const hunmin_suggestion_record *recs, int n)
     return 0;
 }
 
+static int capture_sink_v2(void *user, const hunmin_suggestion_record_v2 *recs,
+                           int n) {
+    capture *c = (capture *)user;
+    c->calls++;
+    c->records += n;
+    for (int i = 0; i < n && i < 8; i++) c->last[i] = recs[i].v1;
+    return 0;
+}
+
+typedef struct capture_all {
+    int calls;
+    int n;
+    char oc[16][16];
+    int has_sd[16];
+    uint64_t sd[16];
+} capture_all;
+
+static int capture_all_sink(void *user, const hunmin_suggestion_record *recs,
+                            int n) {
+    capture_all *c = (capture_all *)user;
+    c->calls++;
+    for (int i = 0; i < n && c->n < 16; i++) {
+        snprintf(c->oc[c->n], sizeof c->oc[0], "%s", recs[i].oc);
+        c->has_sd[c->n] = recs[i].has_sd;
+        c->sd[c->n] = recs[i].sd;
+        c->n++;
+    }
+    return 0;
+}
+
 static int reject_second_sink(void *user, const hunmin_suggestion_record *recs,
                               int n) {
     capture *c = (capture *)user;
@@ -170,6 +200,20 @@ static int read_header(const char *dir, const uint8_t key[32],
     if (pos_out) *pos_out = pos;
     suggestion_ring_file_close(&rf);
     return rc;
+}
+
+static int read_slot_ring(const char *dir, uint64_t seq,
+                          hunmin_suggestion_record_v2 *out) {
+    uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+    if (suggestion_key_load(dir, key) != 0) return 0;
+    suggestion_key_id(key, kid);
+    suggestion_ring_file rf;
+    if (suggestion_ring_file_open(dir, 0, &rf) != 0) return 0;
+    int index = (int)((seq - 1) % SUGGESTION_RING_SLOTS);
+    int ok = suggestion_ring_file_read_at(
+                 &rf, 256ull + (uint64_t)index * 1024ull, slot, sizeof slot) == 0;
+    suggestion_ring_file_close(&rf);
+    return ok && suggestion_ring_slot_decode_any(slot, index, kid, out) == 1;
 }
 
 static void test_opt_out_and_secure_no_files(void) {
@@ -1049,6 +1093,116 @@ static void test_v2_mixed_ring_and_session(void) {
     hunmin_suggestion_session_free(s);
 }
 
+static void test_owner_scoped_rounds(void) {
+    /* FE25 2027-01-01 amendment: two owners hold interleaved open rounds; a
+     * boundary settles only the owner/round token it names, never the other. */
+    const char *dir = new_dir();
+    hunmin_suggestion_session *s = hunmin_suggestion_session_new(dir, 1);
+    if (!s) { CHECK(0, "owner session"); return; }
+    hunmin_suggestion_input_v2 a, b;
+    fill_v2_input(&a, "hangul", 0, "lexicon", 100, "none");
+    a.v1.sid = 101;
+    a.v1.suggested_word = "\xEC\x95\x88\xEB\x85\x95"; /* 안녕 */
+    a.v1.typed_word = "\xEC\x95\x88\xEB\x85\x95";
+    a.v1.wt = hunmin_session_wall_ms();
+    fill_v2_input(&b, "hangul", 0, "lexicon", 100, "none");
+    b.v1.sid = 202;
+    b.v1.suggested_word = "\xEA\xB0\x80\xEB\x82\x98"; /* 가나 */
+    b.v1.typed_word = "\xEA\xB0\x80\xEB\x82\x98";
+    b.v1.wt = a.v1.wt;
+    uint64_t wall = hunmin_session_wall_ms();
+    hunmin_suggestion_write_result wa, wb;
+    CHECK(hunmin_suggestion_write_at_v2_owner(s, 11, &a, 1000000, wall, &wa) == 0 &&
+              wa.seq == 1,
+          "owner A open round");
+    CHECK(hunmin_suggestion_write_at_v2_owner(s, 22, &b, 2000000, wall, &wb) == 0 &&
+              wb.seq == 2,
+          "owner B open round without settling A");
+    hunmin_suggestion_record_v2 ra, rb;
+    CHECK(read_slot_ring(dir, wa.seq, &ra) && strcmp(ra.v1.oc, "pending") == 0,
+          "A pending after B write, got %s", ra.v1.oc);
+    CHECK(read_slot_ring(dir, wb.seq, &rb) && strcmp(rb.v1.oc, "pending") == 0,
+          "B pending after B write, got %s", rb.v1.oc);
+
+    /* B boundary settles B against B's final word; A stays pending. */
+    CHECK(hunmin_suggestion_round_boundary_at_v2_owner(
+              s, 22, 202, b.v1.typed_word, 2500000) == 0, "B boundary");
+    CHECK(read_slot_ring(dir, wb.seq, &rb) && strcmp(rb.v1.oc, "dismissed") == 0 &&
+              !rb.v1.has_fh,
+          "B settled dismissed against B final word, got %s", rb.v1.oc);
+    CHECK(read_slot_ring(dir, wa.seq, &ra) && strcmp(ra.v1.oc, "pending") == 0,
+          "A not mutated by B boundary, got %s", ra.v1.oc);
+
+    /* A boundary naming the wrong owner/round token is a no-op. */
+    CHECK(hunmin_suggestion_round_boundary_at_v2_owner(
+              s, 22, 101, b.v1.typed_word, 2600000) == 0, "trespass boundary no-op");
+    CHECK(read_slot_ring(dir, wa.seq, &ra) && strcmp(ra.v1.oc, "pending") == 0,
+          "owner-mismatched boundary did not settle A, got %s", ra.v1.oc);
+
+    /* A boundary later settles A against A's final word; B stays unchanged. */
+    const char *other = "\xEB\x8B\xA4\xEB\xA5\xB8"; /* 다른 */
+    CHECK(hunmin_suggestion_round_boundary_at_v2_owner(
+              s, 11, 101, other, 3000000) == 0, "A boundary");
+    CHECK(read_slot_ring(dir, wa.seq, &ra) && strcmp(ra.v1.oc, "retyped") == 0 &&
+              ra.v1.has_fh,
+          "A settled retyped against A final word, got %s", ra.v1.oc);
+    CHECK(read_slot_ring(dir, wb.seq, &rb) && strcmp(rb.v1.oc, "dismissed") == 0,
+          "B unchanged by A boundary, got %s", rb.v1.oc);
+
+    capture cap;
+    memset(&cap, 0, sizeof cap);
+    hunmin_suggestion_engine_sink_v2 sink = {&cap, capture_sink, capture_sink_v2,
+                                             NULL, NULL, NULL};
+    CHECK(hunmin_suggestion_ingest_v2(s, &sink) == 0 && cap.calls == 2 &&
+              cap.records == 2,
+          "both owner rounds ingested separately: %d/%d", cap.calls, cap.records);
+    hunmin_suggestion_session_free(s);
+
+    /* Selection settles only same-round members, never another open owner. */
+    const char *dir2 = new_dir();
+    s = hunmin_suggestion_session_new(dir2, 1);
+    if (!s) { CHECK(0, "owner select session"); return; }
+    hunmin_suggestion_input_v2 a0, a1, c;
+    fill_v2_input(&a0, "hangul", 0, "lexicon", 100, "none");
+    a0.v1.sid = 303;
+    a0.v1.rk = 0;
+    a0.v1.on = 2;
+    a0.v1.suggested_word = "\xEC\x95\x88\xEB\x85\x95";
+    a0.v1.typed_word = "\xEC\x95\x88\xEB\x85\x95";
+    a0.v1.wt = hunmin_session_wall_ms();
+    a1 = a0;
+    a1.v1.rk = 1;
+    a1.v1.suggested_word = "\xEC\x95\x84\xEB\x8B\x88"; /* 않니 */
+    fill_v2_input(&c, "hangul", 0, "lexicon", 100, "none");
+    c.v1.sid = 404;
+    c.v1.suggested_word = "\xEA\xB0\x80\xEB\x82\x98";
+    c.v1.typed_word = "\xEA\xB0\x80\xEB\x82\x98";
+    c.v1.wt = a0.v1.wt;
+    uint64_t wall2 = hunmin_session_wall_ms();
+    hunmin_suggestion_write_result r0, r1, rcw;
+    CHECK(hunmin_suggestion_write_at_v2_owner(s, 33, &a0, 1000000, wall2, &r0) == 0 &&
+              r0.seq > 0, "owner A row0");
+    CHECK(hunmin_suggestion_write_at_v2_owner(s, 33, &a1, 1000000, wall2, &r1) == 0 &&
+              r1.seq > 0, "owner A row1");
+    CHECK(hunmin_suggestion_write_at_v2_owner(s, 44, &c, 2000000, wall2, &rcw) == 0 &&
+              rcw.seq > 0, "owner C open");
+    CHECK(hunmin_suggestion_select_at_v2(s, r0.seq, 50, 1300000) == 0, "select A row0");
+    CHECK(read_slot_ring(dir2, r1.seq, &ra) && strcmp(ra.v1.oc, "not-chosen") == 0,
+          "A sibling settled not-chosen, got %s", ra.v1.oc);
+    CHECK(read_slot_ring(dir2, rcw.seq, &ra) && strcmp(ra.v1.oc, "pending") == 0,
+          "other owner's round not settled by A select, got %s", ra.v1.oc);
+    CHECK(hunmin_suggestion_settle_v2(s, r0.seq, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                      300, 50, NULL, NULL) == 0,
+          "settle selected kept");
+    CHECK(read_slot_ring(dir2, rcw.seq, &ra) && strcmp(ra.v1.oc, "pending") == 0,
+          "other owner still pending after A settle, got %s", ra.v1.oc);
+    CHECK(hunmin_suggestion_round_boundary_at_v2_owner(
+              s, 44, 404, c.v1.typed_word, 2600000) == 0, "C boundary");
+    CHECK(read_slot_ring(dir2, rcw.seq, &ra) && strcmp(ra.v1.oc, "dismissed") == 0,
+          "C boundary settled C, got %s", ra.v1.oc);
+    hunmin_suggestion_session_free(s);
+}
+
 #if !defined(_WIN32)
 static void test_two_process_shared_key_ring(void) {
     const char *dir = new_dir();
@@ -1104,6 +1258,228 @@ static void test_two_process_shared_key_ring(void) {
 }
 #endif
 
+
+static void test_stale_pending_startup_reconciliation(void) {
+    /* Previous-process pending selected row: settled unknown (sd preserved,
+     * dt sentinel) on the first write of the new session, cannot be
+     * mis-settled, and no longer blocks ingest of the new round. */
+    {
+        const char *dir = new_dir();
+        hunmin_suggestion_session *old = hunmin_suggestion_session_new(dir, 1);
+        hunmin_suggestion_input in;
+        fill_input(&in);
+        in.s = "2026-12-20T11:59:59Z";
+        in.sid = 7;
+        in.wt = hunmin_session_wall_ms();
+        uint64_t oldseq = 0;
+        CHECK(hunmin_suggestion_write(old, &in, &oldseq) == 0 && oldseq == 1,
+              "stale seed pending");
+        CHECK(hunmin_suggestion_select(old, oldseq, 25) == 0, "stale seed select");
+
+        hunmin_suggestion_session *fresh = hunmin_suggestion_session_new(dir, 1);
+        fill_input(&in);
+        in.s = "2026-12-20T12:00:00Z";
+        in.sid = 8;
+        in.wt = hunmin_session_wall_ms();
+        uint64_t newseq = 0;
+        CHECK(hunmin_suggestion_write(fresh, &in, &newseq) == 0 && newseq == 2,
+              "new session first write after stale pending");
+
+        uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+        suggestion_ring_file rf;
+        CHECK(suggestion_key_load(dir, key) == 0, "stale stale key");
+        suggestion_key_id(key, kid);
+        CHECK(suggestion_ring_file_open(dir, 0, &rf) == 0, "stale open ring");
+        CHECK(suggestion_ring_file_read_at(&rf, 256, slot, sizeof slot) == 0,
+              "stale read slot0");
+        hunmin_suggestion_record rec;
+        CHECK(suggestion_ring_slot_decode(slot, 0, kid, &rec) == 1 &&
+                  strcmp(rec.oc, "unknown") == 0 && rec.has_sd && rec.sd == 25 &&
+                  !rec.has_fh && rec.dt == UINT64_MAX &&
+                  strcmp(rec.s, "2026-12-20T11:59:59Z") == 0,
+              "stale selected pending -> unknown sd=25 dt=sentinel (oc=%s sd=%llu dt=%llu)",
+              rec.oc, (unsigned long long)rec.sd,
+              (unsigned long long)rec.dt);
+        CHECK(suggestion_ring_file_read_at(&rf, 256 + 1024, slot, sizeof slot) == 0,
+              "stale read slot1");
+        CHECK(suggestion_ring_slot_decode(slot, 1, kid, &rec) == 1 &&
+                  strcmp(rec.oc, "pending") == 0 && rec.sid == 8,
+              "new round written pending after reconcile");
+        suggestion_ring_file_close(&rf);
+
+        CHECK(hunmin_suggestion_settle(fresh, oldseq, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                      10, UINT64_MAX, NULL) == 1,
+              "reconciled stale row rejects later settle");
+        CHECK(hunmin_suggestion_settle(fresh, newseq,
+                                      HUNMIN_SUGGESTION_OUTCOME_DISMISSED, 15,
+                                      UINT64_MAX, NULL) == 0,
+              "new round settles");
+        capture_all cap;
+        memset(&cap, 0, sizeof cap);
+        hunmin_suggestion_engine_sink sink = {&cap, capture_all_sink};
+        CHECK(hunmin_suggestion_ingest(fresh, &sink) == 0 && cap.calls == 2 &&
+                  cap.n == 2,
+              "reconciled stale round + new round ingest: %d/%d",
+              cap.calls, cap.n);
+        int saw_unknown = 0, saw_dismissed = 0;
+        for (int i = 0; i < cap.n; i++) {
+            if (strcmp(cap.oc[i], "unknown") == 0 && cap.has_sd[i] &&
+                cap.sd[i] == 25)
+                saw_unknown = 1;
+            if (strcmp(cap.oc[i], "dismissed") == 0) saw_dismissed = 1;
+        }
+        CHECK(saw_unknown && saw_dismissed, "stale unknown and new dismissed ingested");
+        hunmin_suggestion_session_free(fresh);
+        hunmin_suggestion_session_free(old);
+    }
+
+    /* Crash between selection sd write and sibling not-chosen settlement:
+     * recovered round settles selected unknown (sd) and sibling not-chosen
+     * with dt=sd, staying ingest-valid. */
+    {
+        const char *dir = new_dir();
+        hunmin_suggestion_session *old = hunmin_suggestion_session_new(dir, 1);
+        hunmin_suggestion_input a, b;
+        fill_input(&a);
+        fill_input(&b);
+        a.s = b.s = "2026-12-20T11:58:00Z";
+        a.sid = b.sid = 22;
+        a.rk = 0; a.on = 2;
+        b.rk = 1; b.on = 2;
+        a.wt = b.wt = hunmin_session_wall_ms();
+        uint64_t sa = 0, sb = 0;
+        CHECK(hunmin_suggestion_write(old, &a, &sa) == 0 && sa == 1,
+              "multi stale seed a");
+        CHECK(hunmin_suggestion_write(old, &b, &sb) == 0 && sb == 2,
+              "multi stale seed b");
+        /* Simulate crash mid-select: selected sd on rank 0 only. */
+        uint8_t key[32], kid[8];
+        CHECK(suggestion_key_load(dir, key) == 0, "multi stale key");
+        suggestion_key_id(key, kid);
+        suggestion_ring_file rf;
+        suggestion_ring_header h;
+        int pos = -1, recov = 0;
+        CHECK(suggestion_ring_file_open(dir, 0, &rf) == 0, "multi stale open");
+        CHECK(suggestion_ring_load(&rf, kid, &h, &pos, &recov) == 0,
+              "multi stale load");
+        int st = 0;
+        CHECK(suggestion_ring_select_any(&rf, kid, &h, sa, 40, &st) == 0 &&
+                  st == 0, "manual select sd only");
+        suggestion_ring_file_close(&rf);
+
+        hunmin_suggestion_session *fresh = hunmin_suggestion_session_new(dir, 1);
+        hunmin_suggestion_input nx;
+        fill_input(&nx);
+        nx.s = "2026-12-20T12:01:00Z";
+        nx.sid = 23;
+        nx.wt = hunmin_session_wall_ms();
+        uint64_t nseq = 0;
+        CHECK(hunmin_suggestion_write(fresh, &nx, &nseq) == 0 && nseq == 3,
+              "new write reconciles crashed multi round");
+        CHECK(suggestion_ring_file_open(dir, 0, &rf) == 0, "multi stale reopen");
+        uint8_t slot[SUGGESTION_RING_SLOT_BYTES];
+        hunmin_suggestion_record r0, r1;
+        CHECK(suggestion_ring_file_read_at(&rf, 256, slot, sizeof slot) == 0 &&
+                  suggestion_ring_slot_decode(slot, 0, kid, &r0) == 1,
+              "multi stale decode a");
+        CHECK(suggestion_ring_file_read_at(&rf, 256 + 1024, slot, sizeof slot) == 0 &&
+                  suggestion_ring_slot_decode(slot, 1, kid, &r1) == 1,
+              "multi stale decode b");
+        suggestion_ring_file_close(&rf);
+        CHECK(strcmp(r0.oc, "unknown") == 0 && r0.has_sd && r0.sd == 40,
+              "crashed selected carrier unknown sd=40 (oc=%s sd=%llu)",
+              r0.oc, (unsigned long long)r0.sd);
+        CHECK(strcmp(r1.oc, "not-chosen") == 0 && !r1.has_sd && r1.dt == 40,
+              "crashed sibling not-chosen dt=40 (oc=%s dt=%llu)",
+              r1.oc, (unsigned long long)r1.dt);
+        CHECK(hunmin_suggestion_settle(fresh, nseq,
+                                      HUNMIN_SUGGESTION_OUTCOME_DISMISSED, 5,
+                                      UINT64_MAX, NULL) == 0,
+              "multi stale new round settle");
+        capture cap;
+        memset(&cap, 0, sizeof cap);
+        hunmin_suggestion_engine_sink sink = {&cap, capture_sink};
+        CHECK(hunmin_suggestion_ingest(fresh, &sink) == 0 && cap.calls == 2 &&
+                  cap.records == 3,
+              "recovered multi round ingests: %d/%d", cap.calls, cap.records);
+        hunmin_suggestion_session_free(fresh);
+        hunmin_suggestion_session_free(old);
+    }
+
+    /* Ingest-only open (no new write) reconciles a stale pending row and
+     * consumes it as unknown instead of blocking the walk. */
+    {
+        const char *dir = new_dir();
+        hunmin_suggestion_session *old = hunmin_suggestion_session_new(dir, 1);
+        hunmin_suggestion_input in;
+        fill_input(&in);
+        in.s = "2026-12-20T11:00:00Z";
+        in.sid = 31;
+        in.wt = hunmin_session_wall_ms();
+        uint64_t seq = 0;
+        CHECK(hunmin_suggestion_write(old, &in, &seq) == 0 && seq == 1,
+              "ingest stale seed write");
+        CHECK(hunmin_suggestion_select(old, seq, 12) == 0,
+              "ingest stale seed select");
+        hunmin_suggestion_session *fresh = hunmin_suggestion_session_new(dir, 1);
+        capture cap;
+        memset(&cap, 0, sizeof cap);
+        hunmin_suggestion_engine_sink sink = {&cap, capture_sink};
+        CHECK(hunmin_suggestion_ingest(fresh, &sink) == 0 && cap.calls == 1 &&
+                  cap.records == 1 && strcmp(cap.last[0].oc, "unknown") == 0 &&
+                  cap.last[0].has_sd && cap.last[0].sd == 12,
+              "ingest-only stale pending became unknown and was consumed");
+        uint8_t key[32];
+        CHECK(suggestion_key_load(dir, key) == 0, "ingest stale key");
+        suggestion_ring_header h;
+        CHECK(read_header(dir, key, &h, NULL) == 0 && h.ingest_seq == 1,
+              "ingest stale advanced ingest_seq (got %llu)",
+              (unsigned long long)h.ingest_seq);
+        hunmin_suggestion_session_free(fresh);
+        hunmin_suggestion_session_free(old);
+    }
+}
+
+static void test_durations_ignore_wall_clock_jumps(void) {
+    const char *dir = new_dir();
+    hunmin_suggestion_session *s = hunmin_suggestion_session_new(dir, 1);
+    hunmin_suggestion_input in;
+    fill_input(&in);
+    in.sid = 61;
+    hunmin_suggestion_write_result r1;
+    CHECK(hunmin_suggestion_write_at(s, &in, 1000000ull, 2000000000000ull, &r1) == 0 &&
+              r1.seq == 1, "walljump write 1");
+    CHECK(hunmin_suggestion_select_at(s, r1.seq, UINT64_MAX, 1250000ull) == 0,
+          "walljump select");
+    /* Huge backward wall jump on the next suggestion: dt/sd remain monotonic
+     * differences (2000 ms / 250 ms), never wall-clock differences; the
+     * header expiry anchor stays monotonicised. */
+    fill_input(&in);
+    in.sid = 62;
+    hunmin_suggestion_write_result r2;
+    CHECK(hunmin_suggestion_write_at(s, &in, 3000000ull, 1000ull, &r2) == 0 &&
+              r2.seq == 2, "walljump write 2");
+    uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+    suggestion_key_load(dir, key);
+    suggestion_key_id(key, kid);
+    suggestion_ring_file rf;
+    CHECK(suggestion_ring_file_open(dir, 0, &rf) == 0, "walljump open");
+    CHECK(suggestion_ring_file_read_at(&rf, 256, slot, sizeof slot) == 0,
+          "walljump read slot0");
+    hunmin_suggestion_record rec;
+    CHECK(suggestion_ring_slot_decode(slot, 0, kid, &rec) == 1 &&
+              strcmp(rec.oc, "unknown") == 0 && rec.dt == 2000 && rec.has_sd &&
+              rec.sd == 250,
+          "monotonic dt/sd despite backward wall jump (oc=%s dt=%llu sd=%llu)",
+          rec.oc, (unsigned long long)rec.dt, (unsigned long long)rec.sd);
+    suggestion_ring_file_close(&rf);
+    suggestion_ring_header h;
+    CHECK(read_header(dir, key, &h, NULL) == 0 && h.last_wall_ms == 2000000000000ull,
+          "backward wall jump does not reduce last_wall_ms (%llu)",
+          (unsigned long long)h.last_wall_ms);
+    hunmin_suggestion_session_free(s);
+}
+
 int main(void) {
     test_opt_out_and_secure_no_files();
     test_lifecycle_and_rounds();
@@ -1114,6 +1490,9 @@ int main(void) {
     test_timestamped_writer_and_epoch();
     test_legacy_schema1_ring_drop();
     test_v2_mixed_ring_and_session();
+    test_owner_scoped_rounds();
+    test_stale_pending_startup_reconciliation();
+    test_durations_ignore_wall_clock_jumps();
 #if !defined(_WIN32)
     test_two_process_shared_key_ring();
 #endif

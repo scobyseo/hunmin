@@ -27,24 +27,43 @@ the SPEC carries only current-state text.
   returns one of `KEEP_ACTIVE`, `RESTORE_RETAINED` or `NEW_EDITOR`.
 - `onStartInput(restarting=true)` with the same editor is `KEEP_ACTIVE`: the
   hardware/touch adapters, #509 BackSpace snapshots, candidate lifecycle state,
-  hint/secure/mode fields and voice field id stay in the active `EditorSession`;
-  no new layer is created and no old context is overwritten.
+  hint/secure/mode fields and live session token stay in the active
+  `EditorSession`; no new layer is created and no old context is overwritten.
 - `onFinishInput` parks the active session rather than closing it; the service
   deliberately does not call `super.onFinishInput()` while retaining, because
   the base implementation calls `finishComposingText()` and would commit or
-  duplicate the composition on return. `onWindowHidden` likewise retains state.
+  duplicate the composition on return. `onWindowHidden` likewise retains
+  composition/candidate state for a temporary switch, but cancels the FE25
+  ingest timer and keypad gesture runnables while hidden (FE27 E7); the timer
+  re-arms on `onWindowShown`/re-attach. Voice capture is cancelled on hide,
+  finish, destroy and editor switch.
+- Secure-field teardown (FE23): a secure session is purged and discarded on
+  `onFinishInput` (`finishInput(retain = false)`) or when switching away from
+  it, never parked; the writer secure gate is set before the active slot is
+  cleared so it stays fail-closed.
 - A new editor gets fresh isolated state (fresh touch layer, fresh candidate
-  lifecycle, cleared touch context ring). Returning to a retained editor
-  restores its session and candidate snapshot and republishes preedit/candidate
-  UI on the current connection. `HunminAdapter.parkMixedWork()` stops deferred
-  mixed work while a layer is parked; `close()` is idempotent.
+  lifecycle, cleared touch context ring, reset keypad transient page/shift/
+  gesture state). Returning to a retained editor restores its session and
+  candidate snapshot, writes its `hangulMode` back to the remembered mode
+  preference, and republishes preedit/candidate UI on the current connection.
+  `HunminAdapter.parkMixedWork()` stops deferred mixed work while a layer is
+  parked; `close()` is idempotent.
 - Explicit retirement/eviction/`onDestroy`, secure entry and non-restarting
   replacement close adapters exactly once, cancel/join old touch deferred work
-  and settle/clear old candidate state before freeing. `CandidateEditorState`
+  and settle/clear old candidate state before freeing. A retired/evicted
+  session's parked open FE25 round is settled as `unknown` through
+  `roundBoundary(handle, null, eventUs)` + `ingest(eventUs)` before its handle
+  is cleared (`settleRetiredEditorState`). `CandidateEditorState`
   (`snapshotEditor`/`restoreEditor`/`resetEditorState`) separates per-editor
   candidate lifecycle state from context-level prepare state.
+- FE8 2027-01-01 origin binding: voice captures the live session token,
+  `EditorKey` and exact `InputConnection` at start (`VoiceOrigin`) and commits
+  only if all three still match; Hanja overlay intents carry the editor token
+  and conversion round token, echoed on every broadcast, and mismatched or
+  missing tokens drop (FE27 E5).
 - Tests: `EditorSessionStoreTest`, `EditorSwitchContinuationTest`,
-  `CandidateLifecycleTest` (tier `engine-android-e1`).
+  `CandidateLifecycleTest`, `LifecycleGuardsTest`, `KeypadModelTest` (tier
+  `engine-android-e1`).
 
 ### TSF (`DocState`, `DeliveryState`, document switching)
 
@@ -54,6 +73,10 @@ the SPEC carries only current-state text.
   document's `legacyMode`/host-class classification, and `DeliveryState`. A
   different document gets fresh isolated state; returning restores the parked
   state. The retained map is bounded to `kMaxRetainedDocs = 8` (oldest evicted).
+  Retention-cap eviction is implicit teardown: the evicted document's parked
+  composition is ended empty and its layer word discarded rather than
+  force-committed into a possibly-dead context, and its open FE25 round still
+  settles `UNKNOWN`.
 - Legacy mode and delivery are per document: `RefreshHostClass()` records whether
   the active document's focused control is an EDIT-family window while that
   document is active; `DocState` saves it with `legacyMode`, and
@@ -84,7 +107,9 @@ the SPEC carries only current-state text.
 - Full teardown: `OnUninitDocumentMgr` disposes the matching document only —
   the active document via `DisposeActiveDocument` or one parked document via
   `DisposeDocState`. `DisposeActiveDocument`/`DisposeDocState` end host
-  compositions, settle pending FE25 rounds as `UNKNOWN` preserving `sd`,
+  compositions (explicit teardown commits the buffered word; retention-cap
+  eviction passes `discardComposition` and ends it empty instead), settle
+  pending FE25 rounds as `UNKNOWN` preserving `sd`,
   discard pending interim state and clear delivery state; `DisposeRetainedDocs`
   loops over all parked states on destruction, `Deactivate` and config apply.
   `ApplyConfigStore` calls `ResetActiveForRebuild(true)` to settle pending
@@ -99,8 +124,16 @@ the SPEC carries only current-state text.
 - Returning through a different top context of the same document reconciles
   `lastCtx_` (`ReconcileRestoredContext`): pending work for the old context is
   discarded, the word is captured, and the parked state adopts the new context.
+  `HunminCandidates` clears its cached suggestion view (`suggestPic_`) on park
+  and context change and revalidates it against `LastCtx()` on refresh, window
+  update and choose, so a restored suggestion anchors to the reconciled view.
 - `DeliveryState` saves/restores the HWND along with PID/TID; `ResolveControl`
-  rejects a reused window handle whose PID/TID differs.
+  rejects a reused window handle whose PID/TID differs. It also carries the
+  pending write's #509 restore-only settlement bit, so a consumed BackSpace
+  parked across a document switch neither leaks into another document's
+  settlement nor loses its own bit on return. The interim write timer is owned
+  by a per-delivery hidden message window rather than a process-global writer
+  pointer and thread timer id.
 - Legacy Hanja candidate list/session isolation uses the shared
   `hunmin_suggest_state_save/restore/free` API (see below) for parked
   documents, because `candidate_tables.c` keeps the legacy list/session in one
@@ -122,7 +155,10 @@ the SPEC carries only current-state text.
   active config-apply composition end and queued-drain `mode-switched`
   settlement, mixed classic/modern
   parked-termination isolation, active pending interim cancellation at
-  Deactivate, and the earlier focus/lifecycle cases.
+  Deactivate, parked restore-only settlement-bit isolation across documents
+  (#509/FE23), retention-cap eviction discarding the evicted composition and
+  settling its FE25 round `UNKNOWN`, and same-document view-switch suggestion
+  context reconciliation, and the earlier focus/lifecycle cases.
 
 ### Shared legacy candidate state API
 
@@ -168,20 +204,22 @@ duplicating the table logic in adapters.
 
 ### IBus (`hunmin_state`, `hunmin_engine`)
 
-- `hunmin_state_focus_out()` saves the legacy suggest snapshot and emits only
-  empty preedit and closed candidates; the layer, snapshot stack,
-  conversion/candidate state, context ring and pending round stay in the
-  per-engine `hunmin_state`.
-- `hunmin_state_focus_in()` restores (or cancels) the legacy snapshot,
-  republishes the preserved preedit and reopens the candidate view state.
-- `hunmin_focus_out`/`hunmin_focus_in` call those functions instead of
-  flush/reset. `hunmin_reset` is now a distinct explicit vfunc that still calls
-  `hunmin_state_flush()` then `hunmin_state_reset()`; secure content-type entry
-  continues to reset silently.
-- Tests updated/added in `frontends/ibus/test/test_state.cpp` (composition,
-  snapshot pop, candidate/context retention, isolation of a second state) and
-  `test_engine_ui.cpp` (no commit on focus_out, mode/preedit/candidate
-  republish on focus_in, next key/selection continues).
+- `hunmin_focus_out` flushes the in-flight word to the outgoing client and resets
+  layer/snapshots/candidate/context (`hunmin_state_flush()` then
+  `hunmin_state_reset()`); `hunmin_focus_in` resets any orphaned state without
+  committing it to the new client and republishes only the mode label. This is the
+  safe boundary because the global engine shares one `hunmin_state` across clients
+  and the IBus 1.5.26 floor has no client identity on `focus_in` (the D3 candidate
+  lane measured `kfs{F9}{Return}` as `TEXT:간간` under park/restore).
+- `hunmin_reset` and `hunmin_disable` (IM deactivation) share the same
+  flush+reset helper as `focus_out`; secure content-type entry continues to reset
+  silently without committing.
+- `hunmin_ibus_engine_dispose` frees the engine state; the shared candidate
+  frontend settles any open FE25 round as `unknown` before freeing, and only the
+  last live engine shuts down the process suggestion hook.
+- Tests updated/added in `frontends/ibus/test/test_state.cpp` and
+  `test_engine_ui.cpp` (reset/disable flush+reset, focus_out/focus_in boundary,
+  candidate/round isolation, dispose settlement).
 
 ## Files changed
 

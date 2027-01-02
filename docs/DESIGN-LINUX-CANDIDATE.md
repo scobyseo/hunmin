@@ -324,14 +324,19 @@ trailing incomplete conjoining jamo unchanged, malformed bytes copied unchanged)
 pins positive and incomplete-prefix vectors for both writers. #462 passes engine commitment normal
 form (NFD) strings unchanged; no one-sided Linux normalisation exists.
 
-### 5.2 Clock, session and one pending round
+### 5.2 Clock, session and owner-scoped pending rounds
 
 Use the shared session (`hunmin_session_started/now_ms/now_us/wall_ms`): suggestion `t`/`wt` at suggestion, `sd`/
-`dt` ms, `lat` µs around only engine refresh. `oid` monotonic per process session. Writer stores one
-pending round (one `oid`, up to 8 seqs), so explicit reset/teardown or a genuine context/document change
-settles the old round before another context writes; never interleave rounds across contexts. A temporary
-focus switch preserves the context's helper/pending round, while another InputContext's new round still
-uses the shared writer's one-pending-round contract. Helper tracks `seq[]` and uses selected sd only on
+`dt` ms, `lat` µs around only engine refresh. `oid` monotonic per process session. Per the FE25 2027-01-01
+amendment ("a suggestion round has one owner"), each frontend context has its own owner token and its
+round token `sid`; the shared writer holds a bounded table (8 owners, up to 8 seqs each) of owner-scoped
+pending rounds. Boundary, selection and settlement calls act only on the named owner/round's sequences:
+another context's new round never implicitly settles, merges or attributes its final word to an open
+round, and explicit reset/teardown settles only that context's round. If the table is full a new owner
+evicts the oldest owner's round as `unknown` before opening its own; session shutdown/disable/secure
+entry settles all still-pending rounds `unknown` preserving `sd`. A temporary focus switch preserves the
+context's helper/pending round owner-scoped; the legacy owner-less writer/boundary APIs remain
+single-owner wrappers (owner 0) used by older tests. Helper tracks `seq[]` and uses selected sd only on
 choose; no selection pending across events on Linux (§5.5).
 
 ### 5.3 Opt-in, timer sync and reset in the live engine process (BLOCK-6)
@@ -507,8 +512,9 @@ must fail closed.
   does not leave suspended; Left/Right closes and declines (not accepted), Up/Down/Page stay open;
   Escape/decline keeps text; word vs syllable span and empty suffix delivering one trailing space; FE18 Backspace closes and delete-all
   then new word suggests; temporary focus switch preserves per-context layer/snapshots/candidate/context and explicit reset clears context/prev word; secure open round -> unknown/no record;
-  `CandidateEnabled=false` no window; no-data layout no window; two contexts settle the first open round on
-  explicit reset/context teardown before the second records (one process pending round), while temporary focus preserves the first context; default-build presentation still
+  `CandidateEnabled=false` no window; no-data layout no window; two contexts hold interleaved open rounds
+  owner-scoped (each boundary/teardown settles only its own round; another context's write or boundary
+  never cross-settles), while temporary focus preserves the first context; default-build presentation still
   works; flag-on suggestion assertions. The shared glue/layer test (and IBus D1 state test) drives a non-default
   selection bindings (§2.7, including the legacy `candidate_select_key` compatibility path and default F1/F2 rank bindings), checks stale choose, and re-runs the normal classifier path.
 - **IBus D1/D2 (`engine-d1-ibus`, `engine-d2-ibus-ui`):** same at sink/bus level: one lookup table page
@@ -591,8 +597,9 @@ ctest --test-dir build-462 -j12 \
 5. **Linux outcome difference:** selected candidates commit immediately, so `backspace-undone` is not
    observable; `kept` settles at choose with `dt`/`sd`; consistent with FE25 word-boundary rule.
 6. **Performance/IO:** prepare must be warmed off the key path at the named init/config sites; refresh
-   latency on key path; writer lock/ring IO outside `lat` measured separately; one process pending round,
-   multi-context settlement on explicit reset/context teardown, with temporary focus retention.
+   latency on key path; writer lock/ring IO outside `lat` measured separately; bounded owner-scoped pending
+   rounds (one per live context, oldest evicted `unknown` at capacity), per-context settlement on explicit
+   reset/context teardown, with temporary focus retention.
 7. **Other layouts/English:** only data-served pairs serve; no frontend layout branch; English completion
    not included until measured and ruled.
 

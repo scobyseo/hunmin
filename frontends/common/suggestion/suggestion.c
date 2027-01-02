@@ -23,6 +23,18 @@ typedef struct pending_suggestion {
     uint64_t sd;
 } pending_suggestion;
 
+/* One owner's open round (FE25 2027-01-01 amendment): bounded concurrent
+ * owner-scoped pending rounds; a global queue with one owner would still be
+ * single-owner, but concurrent frontend editors hold distinct owners. */
+#define PENDING_ROUNDS_MAX 8
+#define PENDING_SEQS_MAX 8
+typedef struct pending_round {
+    uint64_t owner;
+    uint64_t sid;
+    int n;
+    pending_suggestion entries[PENDING_SEQS_MAX];
+} pending_round;
+
 typedef struct suggestion_rwlock {
     h_atomic32 writer;
     h_atomic32 readers;
@@ -73,9 +85,11 @@ struct hunmin_suggestion_session {
     char key_id_hex[17];
     uint32_t skipped_locked;
     int lock_timeout_ms;
-    pending_suggestion pend[8];
-    int npend;
-    uint64_t pend_sid;
+    pending_round pend[PENDING_ROUNDS_MAX];
+    int npend; /* count of owner-scoped pending rounds */
+    char record_s[21];
+    uint64_t session_start_wall_ms;
+    int startup_reconciled;
     uint64_t epoch;
 };
 
@@ -182,6 +196,7 @@ hunmin_suggestion_session *hunmin_suggestion_session_new(const char *private_dir
     }
     s->enabled = enabled ? 1 : 0;
     s->lock_timeout_ms = 200;
+    s->session_start_wall_ms = hunmin_session_wall_ms();
     s->epoch = 1;
     rw_init(&s->key_lock);
     h_atomic64_init(&s->key_generation, 1);
@@ -301,15 +316,174 @@ static int open_ring_epoch(hunmin_suggestion_session *s, const char *dir,
     return -1;
 }
 
+static pending_round *pending_find_owner(hunmin_suggestion_session *s,
+                                        uint64_t owner) {
+    for (int i = 0; i < s->npend; i++)
+        if (s->pend[i].owner == owner) return &s->pend[i];
+    return NULL;
+}
+
+static void pending_remove_round(hunmin_suggestion_session *s, int idx) {
+    if (idx < 0 || idx >= s->npend) return;
+    for (int j = idx + 1; j < s->npend; j++)
+        s->pend[j - 1] = s->pend[j];
+    s->npend--;
+    if (s->npend >= 0 && s->npend < PENDING_ROUNDS_MAX)
+        memset(&s->pend[s->npend], 0, sizeof s->pend[s->npend]);
+}
+
+static void pending_clear_all(hunmin_suggestion_session *s) {
+    s->npend = 0;
+    memset(s->pend, 0, sizeof s->pend);
+}
+
 static void forget_pending(hunmin_suggestion_session *s, uint64_t seq) {
     for (int i = 0; i < s->npend; i++) {
-        if (s->pend[i].seq == seq) {
-            for (int j = i + 1; j < s->npend; j++)
-                s->pend[j - 1] = s->pend[j];
-            s->npend--;
-            return;
+        pending_round *r = &s->pend[i];
+        for (int j = 0; j < r->n; j++) {
+            if (r->entries[j].seq == seq) {
+                for (int k = j + 1; k < r->n; k++)
+                    r->entries[k - 1] = r->entries[k];
+                r->n--;
+                if (r->n == 0) pending_remove_round(s, i);
+                return;
+            }
         }
     }
+}
+
+/* A pending row is owned by this process only while its seq is in the
+ * in-memory pending set. Rows from another session id (or a same-second
+ * restart of this process before this session was created) are stale records
+ * of a dead/previous session (FE27 E9). Expired rows stay for the ingest
+ * expiry walk so dropped_expired keeps its documented basis. */
+static int pending_seq_owned(const hunmin_suggestion_session *s, uint64_t seq) {
+    for (int i = 0; i < s->npend; i++)
+        for (int j = 0; j < s->pend[i].n; j++)
+            if (s->pend[i].entries[j].seq == seq) return 1;
+    return 0;
+}
+
+static int pending_row_stale(const hunmin_suggestion_session *s,
+                             const hunmin_suggestion_record *rec,
+                             const char *current_s, uint64_t effective_now) {
+    if (!rec || strcmp(rec->oc, "pending") != 0) return 0;
+    if (pending_seq_owned(s, rec->seq)) return 0;
+    if (effective_now >= rec->wt &&
+        effective_now - rec->wt > SUGGESTION_RING_MAX_AGE_MS)
+        return 0;
+    if (current_s && *current_s && strcmp(rec->s, current_s) != 0) return 1;
+    const char *proc = hunmin_session_started(NULL);
+    if (proc && *proc && current_s && *current_s &&
+        strcmp(rec->s, proc) == 0 && strcmp(current_s, proc) == 0 &&
+        s->session_start_wall_ms > 0 &&
+        rec->wt < s->session_start_wall_ms)
+        return 1;
+    return 0;
+}
+
+static const char *session_record_id(const hunmin_suggestion_session *s) {
+    if (s->record_s[0]) return s->record_s;
+    return hunmin_session_started(NULL);
+}
+
+/* Settle stale pending rows of dead/previous sessions as unknown (preserving
+ * sd for a selected-uncommitted member, and settling unselected siblings of a
+ * selected carrier as not-chosen so a recovered round stays ingest-valid).
+ * Owned pending rows and expired rows are left untouched. Caller holds the
+ * installation lock, the key lock and a valid ring header. */
+static int reconcile_stale_pending_locked(hunmin_suggestion_session *s,
+                                          suggestion_ring_file *rf,
+                                          suggestion_ring_header *h,
+                                          const uint8_t key[32],
+                                          const char *current_s,
+                                          uint64_t effective_now) {
+    if (!current_s || !*current_s) return 0;
+    if (h->write_seq < 1 || h->ingest_seq >= h->write_seq) return 0;
+    uint64_t cursor = h->ingest_seq + 1;
+    while (cursor <= h->write_seq) {
+        int index = (int)((cursor - 1) % SUGGESTION_RING_SLOTS);
+        uint8_t slot[SUGGESTION_RING_SLOT_BYTES];
+        if (suggestion_ring_file_read_at(rf, 256ull + (uint64_t)index * 1024ull,
+                                         slot, sizeof slot) != 0)
+            return -1;
+        hunmin_suggestion_record_v2 first;
+        int dec = suggestion_ring_slot_decode_any(slot, index, s->key_id, &first);
+        if (dec != 1 || first.v1.seq != cursor ||
+            strcmp(first.v1.oc, "pending") != 0) {
+            if (cursor == UINT64_MAX) break;
+            cursor++;
+            continue;
+        }
+        if (first.v1.rk == 0 && first.v1.on >= 1 && first.v1.on <= 8) {
+            hunmin_suggestion_record_v2 members[8];
+            uint64_t member_seqs[8];
+            int count = 0;
+            int wanted = first.v1.on;
+            uint64_t scan = cursor;
+            while (scan <= h->write_seq && count < wanted) {
+                int idx2 = (int)((scan - 1) % SUGGESTION_RING_SLOTS);
+                uint8_t sl2[SUGGESTION_RING_SLOT_BYTES];
+                if (suggestion_ring_file_read_at(
+                        rf, 256ull + (uint64_t)idx2 * 1024ull, sl2,
+                        sizeof sl2) != 0)
+                    return -1;
+                hunmin_suggestion_record_v2 m;
+                if (suggestion_ring_slot_decode_any(sl2, idx2, s->key_id, &m) != 1)
+                    break;
+                if (m.v1.sid != first.v1.sid || m.v1.on != wanted ||
+                    m.v1.rk != (uint8_t)count || m.v1.v != first.v1.v)
+                    break;
+                if (m.v1.shown == 0 || strcmp(m.v1.oc, "not-shown") == 0) break;
+                members[count] = m;
+                member_seqs[count] = scan;
+                count++;
+                scan++;
+            }
+            int has_pending = 0, all_stale = 1;
+            const hunmin_suggestion_record_v2 *carrier = NULL;
+            for (int i = 0; i < count; i++) {
+                if (members[i].v1.has_sd) carrier = &members[i];
+                if (strcmp(members[i].v1.oc, "pending") == 0) {
+                    has_pending = 1;
+                    if (!pending_row_stale(s, &members[i].v1, current_s,
+                                           effective_now))
+                        all_stale = 0;
+                }
+            }
+            if (has_pending && all_stale) {
+                for (int i = 0; i < count; i++) {
+                    if (strcmp(members[i].v1.oc, "pending") != 0) continue;
+                    int outcome = HUNMIN_SUGGESTION_OUTCOME_UNKNOWN;
+                    uint64_t dt = UINT64_MAX;
+                    if (carrier && !members[i].v1.has_sd) {
+                        outcome = HUNMIN_SUGGESTION_OUTCOME_NOT_CHOSEN;
+                        dt = carrier->v1.has_sd ? carrier->v1.sd : 0;
+                    }
+                    int st = 0;
+                    int src = suggestion_ring_settle_any(
+                        rf, s->key_id, member_seqs[i], h, outcome, dt,
+                        UINT64_MAX, NULL, key, NULL, &st);
+                    if (src != 0 && src != 1) return src < 0 ? src : -1;
+                }
+            }
+            if (count > 0) {
+                uint64_t last = member_seqs[count - 1];
+                if (last == UINT64_MAX) break;
+                cursor = last + 1;
+                continue;
+            }
+        } else if (pending_row_stale(s, &first.v1, current_s, effective_now)) {
+            int st = 0;
+            int src = suggestion_ring_settle_any(
+                rf, s->key_id, cursor, h, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN,
+                UINT64_MAX, UINT64_MAX, NULL, key, NULL, &st);
+            if (src != 0 && src != 1) return src < 0 ? src : -1;
+        }
+        if (cursor == UINT64_MAX) break;
+        cursor++;
+    }
+    return 0;
 }
 
 /* Single NF application point inside record building (§467.1): callers pass
@@ -444,11 +618,42 @@ int hunmin_suggestion_make_record_v2(const uint8_t key[32],
     return 0;
 }
 
+static int settle_pending_filtered(hunmin_suggestion_session *s, int all,
+                                   uint64_t owner, uint64_t sid,
+                                   int selected_outcome,
+                                   const char *final_word_utf8,
+                                   int classify_unselected, uint64_t event_us);
 static int settle_pending_at(hunmin_suggestion_session *s, int selected_outcome,
                              const char *final_word_utf8, int classify_unselected,
-                             uint64_t event_us);
+                             uint64_t event_us) {
+    return settle_pending_filtered(s, 1, 0, 0, selected_outcome,
+                                   final_word_utf8, classify_unselected, event_us);
+}
+static int settle_owner_round_at(hunmin_suggestion_session *s, uint64_t owner,
+                                 uint64_t sid, int selected_outcome,
+                                 const char *final_word_utf8,
+                                 int classify_unselected, uint64_t event_us) {
+    return settle_pending_filtered(s, 0, owner, sid, selected_outcome,
+                                   final_word_utf8, classify_unselected, event_us);
+}
+/* Keep the in-memory owner table bounded: when a new owner needs a slot and
+ * the table is full, settle the oldest owner's round unknown (eviction). */
+static int pending_ensure_slot(hunmin_suggestion_session *s, uint64_t owner,
+                               uint64_t event_us) {
+    if (pending_find_owner(s, owner)) return 0;
+    while (s->npend >= PENDING_ROUNDS_MAX) {
+        uint64_t eo = s->pend[0].owner;
+        uint64_t es = s->pend[0].sid;
+        int rc = settle_owner_round_at(s, eo, es, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN,
+                                       NULL, 0, event_us);
+        if (rc < 0) return rc;
+        if (s->npend > 0 && s->pend[0].owner == eo && s->pend[0].sid == es)
+            pending_remove_round(s, 0);
+    }
+    return 0;
+}
 
-static int write_internal(hunmin_suggestion_session *s,
+static int write_internal(hunmin_suggestion_session *s, uint64_t owner,
                           const hunmin_suggestion_input *in1,
                           const hunmin_suggestion_input_v2 *in2,
                           uint64_t suggestion_us, uint64_t wall_ms,
@@ -465,15 +670,24 @@ static int write_internal(hunmin_suggestion_session *s,
         if (result) { result->rc = 0; result->seq = 0; result->epoch = s->epoch; }
         return 0;
     }
-    if (s->npend > 0 && s->pend_sid != in->sid) {
-        /* Implicit new-round boundary (§467.2): selected-uncommitted is
-         * unknown (sd preserved), never kept; unselected is unknown too. */
-        int brc = settle_pending_at(s, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, NULL, 0,
-                                    suggestion_us);
+    pending_round *own = pending_find_owner(s, owner);
+    if (own && own->sid != in->sid) {
+        /* Implicit new-round boundary (§467.2) for THIS owner only:
+         * selected-uncommitted is unknown (sd preserved), never kept;
+         * unselected is unknown too. Another owner's pending round is never
+         * settled here (FE25 2027-01-01 amendment). */
+        int brc = settle_owner_round_at(s, owner, own->sid,
+                                        HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, NULL, 0,
+                                        suggestion_us);
         if (brc < 0) {
             if (result) { result->rc = brc; result->epoch = s->epoch; }
             return brc;
         }
+    }
+    int erc = pending_ensure_slot(s, owner, suggestion_us);
+    if (erc < 0) {
+        if (result) { result->rc = erc; result->epoch = s->epoch; }
+        return erc;
     }
     char dir[2048];
     if (resolve_dir(s, dir, sizeof dir) != 0) {
@@ -518,6 +732,15 @@ static int write_internal(hunmin_suggestion_session *s,
         rc = -1;
         goto done;
     }
+    uint64_t wall_now = legacy_fields ? local.wt : wall_ms;
+    if (!s->startup_reconciled) {
+        uint64_t eff_now = h.last_wall_ms;
+        if (wall_now > eff_now) eff_now = wall_now;
+        rc = reconcile_stale_pending_locked(s, &rf, &h, session_key, local.s,
+                                            eff_now);
+        if (rc != 0) goto done;
+        s->startup_reconciled = 1;
+    }
     local.seq = h.write_seq + 1;
     local.has_sd = 0;
     local.final_word = NULL;
@@ -536,7 +759,6 @@ static int write_internal(hunmin_suggestion_session *s,
     hunmin_suggestion_record rec;
     hunmin_suggestion_record_v2 rec2;
     uint64_t seq = 0;
-    uint64_t wall_now = legacy_fields ? local.wt : wall_ms;
     if (version == HUNMIN_SUGGESTION_SCHEMA_VERSION_V2) {
         hunmin_suggestion_input_v2 local2 = *in2;
         local2.v1 = local;
@@ -558,19 +780,23 @@ static int write_internal(hunmin_suggestion_session *s,
                                     &rec, wall_now, &seq);
     }
     if (rc != 0) goto done;
+    snprintf(s->record_s, sizeof s->record_s, "%s", local.s);
     if (out_seq) *out_seq = seq;
     if (result) { result->rc = 0; result->seq = seq; result->epoch = s->epoch; }
     if (strcmp(local.oc, "pending") == 0) {
-        if (s->npend == 0 || s->pend_sid != local.sid) {
-            s->npend = 0;
-            s->pend_sid = local.sid;
+        pending_round *r = pending_find_owner(s, owner);
+        if (!r && s->npend < PENDING_ROUNDS_MAX) {
+            r = &s->pend[s->npend++];
+            memset(r, 0, sizeof *r);
+            r->owner = owner;
+            r->sid = local.sid;
         }
-        if (s->npend < 8) {
-            s->pend[s->npend].seq = seq;
-            s->pend[s->npend].suggestion_us = suggestion_us;
-            s->pend[s->npend].selected = 0;
-            s->pend[s->npend].sd = 0;
-            s->npend++;
+        if (r && r->sid == local.sid && r->n < PENDING_SEQS_MAX) {
+            r->entries[r->n].seq = seq;
+            r->entries[r->n].suggestion_us = suggestion_us;
+            r->entries[r->n].selected = 0;
+            r->entries[r->n].sd = 0;
+            r->n++;
         }
     }
 done:
@@ -588,14 +814,21 @@ done:
 int hunmin_suggestion_write_at(hunmin_suggestion_session *s, const hunmin_suggestion_input *in,
                           uint64_t suggestion_us, uint64_t wall_ms,
                           hunmin_suggestion_write_result *out) {
-    return write_internal(s, in, NULL, suggestion_us, wall_ms, 0, NULL, out);
+    return write_internal(s, 0, in, NULL, suggestion_us, wall_ms, 0, NULL, out);
 }
 
 int hunmin_suggestion_write_at_v2(hunmin_suggestion_session *s,
                                   const hunmin_suggestion_input_v2 *in,
                                   uint64_t suggestion_us, uint64_t wall_ms,
                                   hunmin_suggestion_write_result *out) {
-    return write_internal(s, NULL, in, suggestion_us, wall_ms, 0, NULL, out);
+    return write_internal(s, 0, NULL, in, suggestion_us, wall_ms, 0, NULL, out);
+}
+
+int hunmin_suggestion_write_at_v2_owner(
+    hunmin_suggestion_session *s, uint64_t owner,
+    const hunmin_suggestion_input_v2 *in, uint64_t suggestion_us,
+    uint64_t wall_ms, hunmin_suggestion_write_result *out) {
+    return write_internal(s, owner, NULL, in, suggestion_us, wall_ms, 0, NULL, out);
 }
 
 int hunmin_suggestion_write_v2(hunmin_suggestion_session *s,
@@ -604,17 +837,31 @@ int hunmin_suggestion_write_v2(hunmin_suggestion_session *s,
     if (out_seq) *out_seq = 0;
     if (!s || !in) return -1;
     hunmin_suggestion_write_result r;
-    return write_internal(s, NULL, in, in->v1.t * 1000ull, in->v1.wt, 1,
+    return write_internal(s, 0, NULL, in, in->v1.t * 1000ull, in->v1.wt, 1,
                           out_seq, &r);
 }
 
-int hunmin_suggestion_write_round_at_v2(
-    hunmin_suggestion_session *s, const hunmin_suggestion_input_v2 *inputs,
-    int on, uint64_t suggestion_us, uint64_t wall_ms,
-    hunmin_suggestion_round_handle *handle_out) {
+static int write_round_owner_internal(
+    hunmin_suggestion_session *s, uint64_t owner,
+    const hunmin_suggestion_input_v2 *inputs, int on, uint64_t suggestion_us,
+    uint64_t wall_ms, hunmin_suggestion_round_handle *handle_out,
+    int refuse_if_any) {
     if (!s || !inputs || on < 1 || on > 8) return -1;
     if (!s->enabled || s->secure || s->newer_schema) return 1;
-    if (s->npend > 0) return 1; /* caller must settle the previous round first */
+    if (refuse_if_any) {
+        if (s->npend > 0) return 1; /* caller must settle the previous round first */
+    } else {
+        pending_round *own = pending_find_owner(s, owner);
+        if (own) {
+            if (own->sid == inputs[0].v1.sid) return 1;
+            int brc = settle_owner_round_at(s, owner, own->sid,
+                                            HUNMIN_SUGGESTION_OUTCOME_UNKNOWN,
+                                            NULL, 0, suggestion_us);
+            if (brc < 0) return brc;
+        }
+        int erc = pending_ensure_slot(s, owner, suggestion_us);
+        if (erc < 0) return erc;
+    }
     char dir[2048];
     if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
     if (suggestion_private_dir_ensure(dir) != 0) return -1;
@@ -638,12 +885,23 @@ int hunmin_suggestion_write_round_at_v2(
     if (rc != 0) goto done;
     rc = -1;
     if (h.write_seq == UINT64_MAX) goto done;
+    char started_buf[21];
+    snprintf(started_buf, sizeof started_buf, "%s", hunmin_session_started(NULL));
+    const char *effective_s = (inputs[0].v1.s && *inputs[0].v1.s)
+                                  ? inputs[0].v1.s : started_buf;
+    if (!s->startup_reconciled) {
+        uint64_t eff_now = h.last_wall_ms;
+        if (wall_ms > eff_now) eff_now = wall_ms;
+        rc = reconcile_stale_pending_locked(s, &rf, &h, s->key, effective_s,
+                                            eff_now);
+        if (rc != 0) goto done;
+        s->startup_reconciled = 1;
+    }
+    rc = -1;
     suggestion_ring_header oldh = h;
     uint64_t base_seq = h.write_seq + 1;
     uint64_t sid = inputs[0].v1.sid;
     if (sid == 0) goto done;
-    char started_buf[21];
-    snprintf(started_buf, sizeof started_buf, "%s", hunmin_session_started(NULL));
     hunmin_suggestion_record_v2 recs[8];
     char lines[8][HUNMIN_SUGGESTION_MAX_LINE + 1];
     uint8_t oldslots[8][SUGGESTION_RING_SLOT_BYTES];
@@ -701,15 +959,24 @@ int hunmin_suggestion_write_round_at_v2(
     int new_pos = primary_pos < 0 ? 0 : 1 - primary_pos;
     if (suggestion_ring_write_header(&rf, &h, new_pos, 1) != 0) goto rollback;
     if (suggestion_ring_file_flush(&rf) != 0) goto rollback;
-    /* Success: install pending tracking and handle result. */
-    s->npend = 0;
-    s->pend_sid = sid;
-    for (int i = 0; i < on; i++) {
-        s->pend[s->npend].seq = base_seq + (uint64_t)i;
-        s->pend[s->npend].suggestion_us = suggestion_us;
-        s->pend[s->npend].selected = 0;
-        s->pend[s->npend].sd = 0;
-        s->npend++;
+    /* Success: install owner-scoped pending tracking and handle result. */
+    snprintf(s->record_s, sizeof s->record_s, "%s", effective_s);
+    pending_round *pr = pending_find_owner(s, owner);
+    if (!pr && s->npend < PENDING_ROUNDS_MAX) {
+        pr = &s->pend[s->npend++];
+        memset(pr, 0, sizeof *pr);
+        pr->owner = owner;
+    }
+    if (pr) {
+        pr->sid = sid;
+        pr->n = 0;
+        for (int i = 0; i < on && pr->n < PENDING_SEQS_MAX; i++) {
+            pr->entries[pr->n].seq = base_seq + (uint64_t)i;
+            pr->entries[pr->n].suggestion_us = suggestion_us;
+            pr->entries[pr->n].selected = 0;
+            pr->entries[pr->n].sd = 0;
+            pr->n++;
+        }
     }
     if (handle_out) {
         memset(handle_out, 0, sizeof *handle_out);
@@ -751,6 +1018,23 @@ done:
     return rc;
 }
 
+int hunmin_suggestion_write_round_at_v2(
+    hunmin_suggestion_session *s, const hunmin_suggestion_input_v2 *inputs,
+    int on, uint64_t suggestion_us, uint64_t wall_ms,
+    hunmin_suggestion_round_handle *handle_out) {
+    return write_round_owner_internal(s, 0, inputs, on, suggestion_us, wall_ms,
+                                      handle_out, 1);
+}
+
+int hunmin_suggestion_write_round_at_v2_owner(
+    hunmin_suggestion_session *s, uint64_t owner,
+    const hunmin_suggestion_input_v2 *inputs, int on,
+    uint64_t suggestion_us, uint64_t wall_ms,
+    hunmin_suggestion_round_handle *handle_out) {
+    return write_round_owner_internal(s, owner, inputs, on, suggestion_us,
+                                      wall_ms, handle_out, 0);
+}
+
 static int replace_write_v2_slot(suggestion_ring_file *f, uint64_t seq,
                                  const hunmin_suggestion_record_v2 *rec) {
     char line[HUNMIN_SUGGESTION_MAX_LINE + 1];
@@ -771,6 +1055,31 @@ int hunmin_suggestion_replace_shown_round_at_v2(
         handle->nseq > 8)
         return -1;
     if (!s->enabled || s->secure || s->newer_schema) return 1;
+    uint64_t owner = 0;
+    pending_round *pr0 = NULL;
+    for (int ri = 0; ri < s->npend && !pr0; ri++) {
+        pending_round *r = &s->pend[ri];
+        for (int ei = 0; ei < r->n; ei++) {
+            if (r->entries[ei].seq == handle->seq[0]) {
+                pr0 = r;
+                owner = r->owner;
+                break;
+            }
+        }
+    }
+    if (!pr0) {
+        for (int ri = 0; ri < s->npend; ri++) {
+            if (s->pend[ri].sid == handle->sid) {
+                pr0 = &s->pend[ri];
+                owner = s->pend[ri].owner;
+                break;
+            }
+        }
+    }
+    if (!pr0) {
+        int erc = pending_ensure_slot(s, owner, event_us);
+        if (erc < 0) return erc;
+    }
     char dir[2048];
     if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
     hunmin_suggestion_lock lock;
@@ -930,18 +1239,23 @@ int hunmin_suggestion_replace_shown_round_at_v2(
     }
     tmp_path[0] = 0;
     /* Success: update session pending bookkeeping and the caller handle. */
+    snprintf(s->record_s, sizeof s->record_s, "%s", t0->v1.s);
     for (int i = 0; i < nold; i++) forget_pending(s, handle->seq[i]);
-    if (s->npend == 0 || s->pend_sid != handle->sid) {
-        s->npend = 0;
-        s->pend_sid = handle->sid;
+    pending_round *pr = pending_find_owner(s, owner);
+    if (!pr && s->npend < PENDING_ROUNDS_MAX) {
+        pr = &s->pend[s->npend++];
+        memset(pr, 0, sizeof *pr);
+        pr->owner = owner;
     }
-    for (int i = 0; i < on; i++) {
-        if (s->npend < 8) {
-            s->pend[s->npend].seq = newseq[i];
-            s->pend[s->npend].suggestion_us = handle->suggestion_us;
-            s->pend[s->npend].selected = 0;
-            s->pend[s->npend].sd = 0;
-            s->npend++;
+    if (pr) {
+        pr->sid = handle->sid;
+        pr->n = 0;
+        for (int i = 0; i < on && pr->n < PENDING_SEQS_MAX; i++) {
+            pr->entries[pr->n].seq = newseq[i];
+            pr->entries[pr->n].suggestion_us = handle->suggestion_us;
+            pr->entries[pr->n].selected = 0;
+            pr->entries[pr->n].sd = 0;
+            pr->n++;
         }
     }
     handle->nseq = on;
@@ -967,7 +1281,7 @@ int hunmin_suggestion_write(hunmin_suggestion_session *s, const hunmin_suggestio
     if (!s || !in) return -1;
     /* Legacy wrapper: keeps in->t/in->wt and records suggestion_us = t*1000. */
     hunmin_suggestion_write_result r;
-    int rc = write_internal(s, in, NULL, in->t * 1000ull, in->wt, 1,
+    int rc = write_internal(s, 0, in, NULL, in->t * 1000ull, in->wt, 1,
                             out_seq, &r);
     return rc;
 }
@@ -997,13 +1311,40 @@ int hunmin_suggestion_select_at(hunmin_suggestion_session *s, uint64_t seq,
     int primary_pos = -1, recovered = 0;
     rc = suggestion_ring_load(&rf, s->key_id, &h, &primary_pos, &recovered);
     if (rc != 0) goto done;
-    /* Determine the selected record's suggestion_us (in-memory, else stored t). */
+    /* Never select another session's stale pending row. */
+    if (!pending_seq_owned(s, seq)) {
+        int check_index = (int)((seq - 1) % SUGGESTION_RING_SLOTS);
+        uint8_t check_slot[SUGGESTION_RING_SLOT_BYTES];
+        hunmin_suggestion_record_v2 check_rec;
+        uint64_t check_now = hunmin_session_wall_ms();
+        if (suggestion_ring_file_read_at(
+                &rf, 256ull + (uint64_t)check_index * 1024ull,
+                check_slot, sizeof check_slot) == 0 &&
+            suggestion_ring_slot_decode_any(check_slot, check_index,
+                                            s->key_id, &check_rec) == 1 &&
+            check_rec.v1.seq == seq &&
+            strcmp(check_rec.v1.oc, "pending") == 0 &&
+            pending_row_stale(s, &check_rec.v1, session_record_id(s),
+                              check_now > h.last_wall_ms ? check_now
+                                                         : h.last_wall_ms)) {
+            rc = 1;
+            goto done;
+        }
+    }
+    /* Determine the selected record's suggestion_us (in-memory, else stored t)
+     * and its owning pending round (other members settled not-chosen are only
+     * this round's members). */
     uint64_t suggestion_us = 0;
     int have_suggestion = 0;
-    for (int i = 0; i < s->npend; i++) {
-        if (s->pend[i].seq == seq) {
-            suggestion_us = s->pend[i].suggestion_us;
-            have_suggestion = 1;
+    int target_round = -1;
+    for (int r = 0; r < s->npend && target_round < 0; r++) {
+        for (int i = 0; i < s->pend[r].n; i++) {
+            if (s->pend[r].entries[i].seq == seq) {
+                suggestion_us = s->pend[r].entries[i].suggestion_us;
+                have_suggestion = 1;
+                target_round = r;
+                break;
+            }
         }
     }
     if (!have_suggestion) {
@@ -1023,19 +1364,23 @@ int hunmin_suggestion_select_at(hunmin_suggestion_session *s, uint64_t seq,
     if (rc == 0) {
         uint64_t others[8], dts[8];
         int no = 0;
-        for (int i = 0; i < s->npend; i++) {
-            if (s->pend[i].seq == seq) {
-                s->pend[i].selected = 1;
-                s->pend[i].sd = effective_sd;
-            } else if (no < 8) {
-                others[no] = s->pend[i].seq;
-                dts[no] = event_us >= s->pend[i].suggestion_us
-                              ? (event_us - s->pend[i].suggestion_us) / 1000ull : 0;
-                no++;
+        if (target_round >= 0 && target_round < s->npend) {
+            pending_round *pr = &s->pend[target_round];
+            for (int i = 0; i < pr->n; i++) {
+                if (pr->entries[i].seq == seq) {
+                    pr->entries[i].selected = 1;
+                    pr->entries[i].sd = effective_sd;
+                } else if (no < 8) {
+                    others[no] = pr->entries[i].seq;
+                    dts[no] = event_us >= pr->entries[i].suggestion_us
+                                  ? (event_us - pr->entries[i].suggestion_us) / 1000ull : 0;
+                    no++;
+                }
             }
         }
-        /* Design §1.2: every other shown member becomes not-chosen at
-         * selection (dt = event->selection). */
+        /* Design §1.2: every other shown member of this owner's round becomes
+         * not-chosen at selection (dt = event->selection). Another owner's
+         * pending round is never touched. */
         for (int i = 0; i < no; i++) {
             int st2 = 0;
             if (suggestion_ring_settle_any(&rf, s->key_id, others[i], &h,
@@ -1092,6 +1437,25 @@ static int settle_one_at(hunmin_suggestion_session *s, uint64_t seq, int outcome
     rc = suggestion_ring_load(&rf, s->key_id, &h, &primary_pos, &recovered);
     if (rc != 0) goto done;
     int stale = 0;
+    if (!pending_seq_owned(s, seq)) {
+        int check_index = (int)((seq - 1) % SUGGESTION_RING_SLOTS);
+        uint8_t check_slot[SUGGESTION_RING_SLOT_BYTES];
+        hunmin_suggestion_record_v2 check_rec;
+        uint64_t check_now = hunmin_session_wall_ms();
+        if (suggestion_ring_file_read_at(
+                &rf, 256ull + (uint64_t)check_index * 1024ull,
+                check_slot, sizeof check_slot) == 0 &&
+            suggestion_ring_slot_decode_any(check_slot, check_index,
+                                            s->key_id, &check_rec) == 1 &&
+            check_rec.v1.seq == seq &&
+            strcmp(check_rec.v1.oc, "pending") == 0 &&
+            pending_row_stale(s, &check_rec.v1, session_record_id(s),
+                              check_now > h.last_wall_ms ? check_now
+                                                         : h.last_wall_ms)) {
+            rc = 1;
+            goto done;
+        }
+    }
     rc = suggestion_ring_settle_any(&rf, s->key_id, seq, &h, outcome, dt_ms, sd_ms,
                                     final_word_utf8, s->key, mc, &stale);
     if (rc == 0) forget_pending(s, seq);
@@ -1114,12 +1478,32 @@ int hunmin_suggestion_settle_v2(hunmin_suggestion_session *s, uint64_t seq,
     return settle_one_at(s, seq, outcome, dt_ms, sd_ms, final_word_utf8, mc);
 }
 
-static int settle_pending_at(hunmin_suggestion_session *s, int selected_outcome,
-                             const char *final_word_utf8, int classify_unselected,
-                             uint64_t event_us) {
+static int settle_pending_filtered(hunmin_suggestion_session *s, int all,
+                                   uint64_t owner, uint64_t sid,
+                                   int selected_outcome,
+                                   const char *final_word_utf8,
+                                   int classify_unselected, uint64_t event_us) {
     if (!s) return -1;
     if (!s->enabled || s->secure || s->newer_schema) return 0;
-    if (s->npend == 0) return 0;
+    enum {
+        PENDING_FLAT_MAX = PENDING_ROUNDS_MAX * PENDING_SEQS_MAX
+    };
+    uint64_t seqs[PENDING_FLAT_MAX], suggestions[PENDING_FLAT_MAX],
+        sds[PENDING_FLAT_MAX];
+    int selected[PENDING_FLAT_MAX];
+    int count = 0;
+    for (int r = 0; r < s->npend; r++) {
+        pending_round *pr = &s->pend[r];
+        if (!all && (pr->owner != owner || pr->sid != sid)) continue;
+        for (int i = 0; i < pr->n && count < PENDING_FLAT_MAX; i++) {
+            seqs[count] = pr->entries[i].seq;
+            suggestions[count] = pr->entries[i].suggestion_us;
+            sds[count] = pr->entries[i].sd;
+            selected[count] = pr->entries[i].selected;
+            count++;
+        }
+    }
+    if (count == 0) return 0;
     char dir[2048];
     if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
     hunmin_suggestion_lock lock;
@@ -1146,16 +1530,7 @@ static int settle_pending_at(hunmin_suggestion_session *s, int selected_outcome,
         nf = nf_dup(final_word_utf8);
         if (!nf) { rc = -1; goto done; }
     }
-    int count = s->npend;
-    uint64_t seqs[8], suggestions[8], sds[8];
-    int selected[8];
-    for (int i = 0; i < count && i < 8; i++) {
-        seqs[i] = s->pend[i].seq;
-        suggestions[i] = s->pend[i].suggestion_us;
-        sds[i] = s->pend[i].sd;
-        selected[i] = s->pend[i].selected;
-    }
-    for (int i = 0; i < count && i < 8; i++) {
+    for (int i = 0; i < count; i++) {
         uint64_t dt = event_us >= suggestions[i] ? (event_us - suggestions[i]) / 1000ull : 0;
         int outcome;
         uint64_t sd = UINT64_MAX;
@@ -1219,6 +1594,20 @@ int hunmin_suggestion_session_round_boundary_v2(hunmin_suggestion_session *s,
                                                 const char *final_word_utf8) {
     return hunmin_suggestion_session_round_boundary_at(s, final_word_utf8,
                                                      hunmin_session_now_us(NULL));
+}
+
+int hunmin_suggestion_round_boundary_at_v2_owner(
+    hunmin_suggestion_session *s, uint64_t owner, uint64_t sid,
+    const char *final_word_utf8, uint64_t event_us) {
+    return settle_owner_round_at(s, owner, sid, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                 final_word_utf8, 1, event_us);
+}
+
+int hunmin_suggestion_round_boundary_v2_owner(
+    hunmin_suggestion_session *s, uint64_t owner, uint64_t sid,
+    const char *final_word_utf8) {
+    return hunmin_suggestion_round_boundary_at_v2_owner(
+        s, owner, sid, final_word_utf8, hunmin_session_now_us(NULL));
 }
 
 static int session_end_impl(hunmin_suggestion_session *s,
@@ -1501,11 +1890,50 @@ static int ingest_impl(hunmin_suggestion_session *s,
             cursor = last_processed + 1;
             continue;
         }
-        int any_pending = 0;
+        int any_pending = 0, all_pending_stale = 1;
+        const char *cur_session = session_record_id(s);
         for (int i = 0; i < count; i++)
-            if (strcmp(members[i].v1.oc, "pending") == 0) any_pending = 1;
+            if (strcmp(members[i].v1.oc, "pending") == 0) {
+                any_pending = 1;
+                if (!pending_row_stale(s, &members[i].v1, cur_session,
+                                       effective_now))
+                    all_pending_stale = 0;
+            }
         if (any_pending) {
-            break;
+            if (!all_pending_stale) break;
+            const hunmin_suggestion_record_v2 *carrier = NULL;
+            for (int i = 0; i < count; i++)
+                if (members[i].v1.has_sd) carrier = &members[i];
+            for (int i = 0; i < count; i++) {
+                if (strcmp(members[i].v1.oc, "pending") != 0) continue;
+                int outcome = HUNMIN_SUGGESTION_OUTCOME_UNKNOWN;
+                uint64_t dt = UINT64_MAX;
+                if (carrier && !members[i].v1.has_sd) {
+                    outcome = HUNMIN_SUGGESTION_OUTCOME_NOT_CHOSEN;
+                    dt = carrier->v1.has_sd ? carrier->v1.sd : 0;
+                }
+                int st = 0;
+                int src = suggestion_ring_settle_any(
+                    &rf, s->key_id, member_seqs[i], &h, outcome, dt,
+                    UINT64_MAX, NULL, NULL, NULL, &st);
+                if (src < 0) { rc = src; goto done; }
+                if (src != 0) { rc = -1; goto done; }
+                int idx3 = (int)((member_seqs[i] - 1) % SUGGESTION_RING_SLOTS);
+                uint8_t sl3[SUGGESTION_RING_SLOT_BYTES];
+                if (suggestion_ring_file_read_at(
+                        &rf, 256ull + (uint64_t)idx3 * 1024ull, sl3,
+                        sizeof sl3) != 0 ||
+                    suggestion_ring_slot_decode_any(sl3, idx3, s->key_id,
+                                                    &members[i]) != 1) {
+                    rc = -1;
+                    goto done;
+                }
+            }
+            for (int i = 0; i < count; i++)
+                if (strcmp(members[i].v1.oc, "pending") == 0) {
+                    rc = -1;
+                    goto done;
+                }
         }
         int brc = ingest_begin_once_any(sink1, sink2, &begun);
         if (brc == 2) { disable_newer = 1; rc = 2; goto done; }
@@ -1757,8 +2185,7 @@ int hunmin_suggestion_session_set_enabled_at(hunmin_suggestion_session *s, int e
                                    event_us);
         if (sr < 0) rc = sr;
     }
-    s->npend = 0;
-    s->pend_sid = 0;
+    pending_clear_all(s);
     session_clear_key_locked(s);
     s->enabled = 0;
     s->secure = was_secure;
@@ -1797,8 +2224,7 @@ int hunmin_suggestion_session_reset_at(hunmin_suggestion_session *s, uint64_t ev
      * then delete key file first followed by ring/snapshots under the lock. */
     session_clear_key_locked(s);
     int rc = suggestion_reset_directory(dir);
-    s->npend = 0;
-    s->pend_sid = 0;
+    pending_clear_all(s);
     s->newer_schema = 0;
     /* Every reset request advances the epoch even if files were missing or
      * disabled, so stale handles can never alias a later epoch. */
