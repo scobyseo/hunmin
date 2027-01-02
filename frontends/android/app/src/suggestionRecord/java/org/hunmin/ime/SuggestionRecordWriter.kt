@@ -108,6 +108,7 @@ internal data class SuggestionRecord(
 internal class SuggestionRecordWriter(
     private val dir: File?,
     var enabled: Boolean = false,
+    private val lockTimeoutMs: Int = 500,
 ) {
     companion object {
         const val SCHEMA_VERSION = 1
@@ -840,6 +841,11 @@ internal class SuggestionRecordWriter(
     private fun clearAllPending() {
         pendingRounds.clear()
     }
+    private var lastSessionId: String? = null
+    private var startupReconciled = false
+    /* Wall-clock ms at writer creation, used only for the same-second process
+     * restart fallback in stale-pending detection (FE27 E9); never a duration. */
+    private val writerStartedWallMs: ULong = System.currentTimeMillis().toULong()
     internal var ingestSink: SuggestionIngestSink? = null
 
     fun setSink(sink: SuggestionIngestSink?) { ingestSink = sink }
@@ -893,14 +899,16 @@ internal class SuggestionRecordWriter(
         return if (d.isDirectory) d else null
     }
 
-    private fun withLock(exclusive: Boolean, timeoutMs: Int = 500, body: () -> Unit): Boolean {
+    private fun withLock(exclusive: Boolean, timeoutMs: Int = lockTimeoutMs, body: () -> Unit): Boolean {
         val d = ensureDir() ?: return false
         val lockFile = File(d, LOCK_FILE)
         var raf: RandomAccessFile? = null
         var lock: FileLock? = null
         try {
             raf = RandomAccessFile(lockFile, "rw")
-            val deadline = System.currentTimeMillis() + timeoutMs
+            /* Monotonic deadline (E11): a wall-clock sleep/NTP jump must not
+             * lengthen or shorten the lock wait. */
+            val deadlineNanos = System.nanoTime() + timeoutMs.toLong() * 1_000_000L
             while (lock == null) {
                 try {
                     lock = raf.channel.tryLock(0L, Long.MAX_VALUE, !exclusive)
@@ -908,7 +916,7 @@ internal class SuggestionRecordWriter(
                     lock = null
                 }
                 if (lock == null) {
-                    if (System.currentTimeMillis() >= deadline) {
+                    if (System.nanoTime() >= deadlineNanos) {
                         skippedLocked++
                         return false
                     }
@@ -1204,6 +1212,104 @@ internal class SuggestionRecordWriter(
     private fun sessionStarted(): String = try { TraceSession.begin() } catch (e: Exception) { "" }
     private fun wallMs(): ULong = System.currentTimeMillis().toULong()
 
+    /* FE27 E9: a pending row not owned by this writer's in-memory pending set
+     * and carrying another session id (or a same-second process restart) is a
+     * dead/previous session's row. Expired rows stay for the expiry walk so
+     * dropped_expired keeps its documented basis. */
+    private fun isStalePending(
+        rec: SuggestionRecord, currentSession: String, effectiveNow: ULong,
+    ): Boolean {
+        if (rec.oc != "pending") return false
+        if (findPendingRoundBySeq(rec.seq) != null) return false
+        if (effectiveNow >= rec.wt && effectiveNow - rec.wt > MAX_AGE_MS) return false
+        if (rec.s != currentSession) return true
+        val proc = sessionStarted()
+        if (proc.isNotEmpty() && currentSession == proc && rec.s == proc &&
+            rec.wt < writerStartedWallMs) return true
+        return false
+    }
+
+    /* Settle stale pending rows as unknown (sd preserved for a selected carrier,
+     * unselected siblings of that carrier as not-chosen) so a recovered round
+     * stays ingest-valid and never blocks later rounds. */
+    private fun reconcileStalePendingLocked(
+        raf: RandomAccessFile, h: Header, kid: ByteArray,
+        currentSession: String, effectiveNow: ULong,
+    ) {
+        var cursor = h.ingestSeq + 1uL
+        while (cursor <= h.writeSeq) {
+            val idx = ((cursor - 1uL) % SLOT_COUNT.toULong()).toInt()
+            val slot = ByteArray(SLOT_BYTES)
+            readAt(raf, 256L + idx.toLong() * SLOT_BYTES, slot)
+            val (st, first) = decodeSlot(slot, idx, kid)
+            if (st != 1 || first == null || first.seq != cursor || first.oc != "pending") {
+                cursor += 1uL
+                continue
+            }
+            if (first.rk == 0 && first.on in 1..8) {
+                val members = ArrayList<SuggestionRecord>()
+                val memberSeqs = ArrayList<ULong>()
+                var scan = cursor
+                while (scan <= h.writeSeq && members.size < first.on) {
+                    val i2 = ((scan - 1uL) % SLOT_COUNT.toULong()).toInt()
+                    val sl2 = ByteArray(SLOT_BYTES)
+                    readAt(raf, 256L + i2.toLong() * SLOT_BYTES, sl2)
+                    val (st2, m) = decodeSlot(sl2, i2, kid)
+                    if (st2 != 1 || m == null || m.sid != first.sid ||
+                        m.on != first.on || m.rk != members.size || m.v != first.v) break
+                    if (m.shown == 0 || m.oc == "not-shown") break
+                    members.add(m)
+                    memberSeqs.add(scan)
+                    scan += 1uL
+                }
+                val pendingIdx = members.indices.filter { members[it].oc == "pending" }
+                if (pendingIdx.isNotEmpty()) {
+                    val stale = pendingIdx.all {
+                        isStalePending(members[it], currentSession, effectiveNow)
+                    }
+                    if (!stale) {
+                        cursor = memberSeqs.last() + 1uL
+                        continue
+                    }
+                    val carrier = members.firstOrNull { it.sd != null }
+                    for (i in pendingIdx) {
+                        val m = members[i]
+                        val outcome: String
+                        val dt: ULong
+                        if (carrier != null && m.sd == null) {
+                            outcome = "not-chosen"
+                            dt = carrier.sd ?: 0uL
+                        } else {
+                            outcome = "unknown"
+                            dt = ULong.MAX_VALUE
+                        }
+                        val base = m.copy(oc = outcome, dt = dt, sd = m.sd, fh = null)
+                        val upd = if (m.v == 2) base.copy(mc = "none") else base
+                        if (validateRecord(upd) != null)
+                            throw SuggestionFormatException("stale")
+                        val mi = ((memberSeqs[i] - 1uL) % SLOT_COUNT.toULong()).toInt()
+                        writeAt(raf, 256L + mi.toLong() * SLOT_BYTES,
+                            encodeSlot(renderRecord(upd)))
+                    }
+                    cursor = memberSeqs.last() + 1uL
+                    continue
+                }
+                if (members.isNotEmpty()) {
+                    cursor = memberSeqs.last() + 1uL
+                    continue
+                }
+            } else if (isStalePending(first, currentSession, effectiveNow)) {
+                val base = first.copy(oc = "unknown", dt = ULong.MAX_VALUE,
+                    sd = first.sd, fh = null)
+                val upd = if (first.v == 2) base.copy(mc = "none") else base
+                if (validateRecord(upd) != null) throw SuggestionFormatException("stale")
+                writeAt(raf, 256L + idx.toLong() * SLOT_BYTES,
+                    encodeSlot(renderRecord(upd)))
+            }
+            cursor += 1uL
+        }
+    }
+
     class WriteResult(val seq: ULong, val ok: Boolean, val status: Int = 0,
                       val epoch: ULong = 0uL)
 
@@ -1262,10 +1368,17 @@ internal class SuggestionRecordWriter(
                 if (loaded.first != 0 || loaded.second == null) return@withLock
                 val lr = loaded.second!!
                 val h = lr.header
+                val effectiveSession = input.s ?: sessionStarted()
+                if (!startupReconciled) {
+                    reconcileStalePendingLocked(
+                        raf, h, kid, effectiveSession, maxOf(h.lastWallMs, wallMs),
+                    )
+                    startupReconciled = true
+                }
                 val oc = input.oc ?: if (input.shown != 0) "pending" else "not-shown"
                 if (oc != "pending" && oc != "not-shown") return@withLock
                 val local = input.copy(
-                    seq = h.writeSeq + 1uL, s = input.s ?: sessionStarted(),
+                    seq = h.writeSeq + 1uL, s = effectiveSession,
                     t = suggestionUs / 1000uL, wt = wallMs,
                     dt = if (oc == "pending") ULong.MAX_VALUE else 0uL,
                     sd = null, finalWord = null, oc = oc,
@@ -1309,6 +1422,7 @@ internal class SuggestionRecordWriter(
                 if (h.generation == 0L) h.generation = 1
                 writeHeader(raf, h, newPos)
                 lr.primaryPos = newPos
+                lastSessionId = effectiveSession
                 result = WriteResult(seq, true, 0, writerEpoch)
                 if (oc == "pending") {
                     var r = findPendingRound(owner)
@@ -1643,6 +1757,10 @@ internal class SuggestionRecordWriter(
                     if (st != 1 || rec == null || rec.seq != seq || rec.oc != "pending" || rec.shown != 1) {
                         rc = 1; return@withLock
                     }
+                    val curSession = lastSessionId ?: sessionStarted()
+                    if (isStalePending(rec, curSession, maxOf(h.lastWallMs, wallMs()))) {
+                        rc = 1; return@withLock
+                    }
                     val targetRound = findPendingRoundBySeq(seq)
                     val pend = targetRound?.entries?.firstOrNull { it.seq == seq }
                     val suggestionUs = pend?.suggestionUs ?: (rec.t * 1000uL)
@@ -1702,6 +1820,10 @@ internal class SuggestionRecordWriter(
                     readAt(raf, off, slot)
                     val (st, rec) = decodeSlot(slot, index, kid)
                     if (st != 1 || rec == null || rec.seq != seq || rec.oc != "pending") {
+                        rc = 1; return@withLock
+                    }
+                    val curSession = lastSessionId ?: sessionStarted()
+                    if (isStalePending(rec, curSession, maxOf(h.lastWallMs, wallMs()))) {
                         rc = 1; return@withLock
                     }
                     val selected = rec.sd != null
@@ -1923,6 +2045,7 @@ internal class SuggestionRecordWriter(
                     val lr = loaded.second!!
                     val h = lr.header
                     val effectiveNow = maxOf(h.lastWallMs, wallMs())
+                    val curSession = lastSessionId ?: sessionStarted()
                     var changed = effectiveNow != h.lastWallMs
                     h.lastWallMs = effectiveNow
                     var cursor = h.ingestSeq + 1uL
@@ -2029,7 +2152,35 @@ internal class SuggestionRecordWriter(
                             changed = true
                             continue
                         }
-                        if (members.any { it.oc == "pending" }) break
+                        val pendingIdx = members.indices.filter { members[it].oc == "pending" }
+                        if (pendingIdx.isNotEmpty()) {
+                            if (pendingIdx.any {
+                                    !isStalePending(members[it], curSession, effectiveNow)
+                                }) break
+                            val carrier = members.firstOrNull { it.sd != null }
+                            for (i in pendingIdx) {
+                                val m = members[i]
+                                val outcome: String
+                                val dt: ULong
+                                if (carrier != null && m.sd == null) {
+                                    outcome = "not-chosen"
+                                    dt = carrier.sd ?: 0uL
+                                } else {
+                                    outcome = "unknown"
+                                    dt = ULong.MAX_VALUE
+                                }
+                                val base = m.copy(oc = outcome, dt = dt, sd = m.sd, fh = null)
+                                val upd = if (m.v == 2) base.copy(mc = "none") else base
+                                if (validateRecord(upd) != null) {
+                                    rc = SuggestionIngestResult.RETRY
+                                    return@withLock
+                                }
+                                val mi = ((seqs[i] - 1uL) % SLOT_COUNT.toULong()).toInt()
+                                writeAt(raf, 256L + mi.toLong() * SLOT_BYTES,
+                                    encodeSlot(renderRecord(upd)))
+                                members[i] = upd
+                            }
+                        }
                         SuggestionModel.baseModelVersion(members.first().mv)?.let {
                             lastBaseModel = it
                         }

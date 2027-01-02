@@ -1529,6 +1529,174 @@ class SuggestionRecordWriterTest {
         }
     }
 
+    @Test fun stalePendingFromPreviousSessionReconcilesUnknownAndDoesNotBlock() {
+        TraceSession.begin()
+        val dir = tempDir("suggestion-stale-pending")
+        try {
+            val old = SuggestionRecordWriter(dir, true)
+            val oldInput = freshInput(sid = 7u).copy(s = "2026-12-20T11:59:59Z")
+            val rOld = old.write(oldInput)
+            assertTrue(rOld.ok)
+            assertEquals(0, old.select(rOld.seq, 25u))
+
+            val fresh = SuggestionRecordWriter(dir, true)
+            val rNew = fresh.write(freshInput(sid = 8u))
+            assertTrue(rNew.ok)
+            assertEquals(2uL, rNew.seq)
+            val rec = fresh.readSlotForTest(rOld.seq)
+            assertNotNull(rec)
+            assertEquals("unknown", rec!!.oc)
+            assertEquals(25uL, rec.sd)
+            assertEquals(ULong.MAX_VALUE, rec.dt)
+            assertNull(rec.fh)
+            assertEquals("2026-12-20T11:59:59Z", rec.s)
+            assertEquals("pending", fresh.readSlotForTest(rNew.seq)!!.oc)
+            // The reconciled row is final: a later settle cannot overwrite it.
+            assertEquals(1, fresh.settle(rOld.seq, "kept", 10u, 25u, null))
+            assertEquals("unknown", fresh.readSlotForTest(rOld.seq)!!.oc)
+            assertEquals(0, fresh.settle(rNew.seq, "dismissed", 15u, null, null))
+            val rounds = ArrayList<List<SuggestionRecord>>()
+            assertEquals(0, fresh.ingest { recs -> rounds.add(recs); true })
+            assertEquals(2, rounds.size)
+            assertEquals(2, rounds.flatten().size)
+            val staleRec = rounds.first().first()
+            assertEquals("unknown", staleRec.oc)
+            assertEquals(25uL, staleRec.sd)
+            assertEquals(ULong.MAX_VALUE, staleRec.dt)
+            assertTrue(rounds.any { r -> r.any { it.oc == "dismissed" } })
+            fresh.shutdown()
+            old.shutdown()
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun ingestOnlyOpenReconcilesStalePendingWithoutBlocking() {
+        TraceSession.begin()
+        val dir = tempDir("suggestion-stale-ingest")
+        try {
+            val old = SuggestionRecordWriter(dir, true)
+            val rOld = old.write(freshInput(sid = 31u)
+                .copy(s = "2026-12-20T11:00:00Z"))
+            assertTrue(rOld.ok)
+            assertEquals(0, old.select(rOld.seq, 12u))
+            val fresh = SuggestionRecordWriter(dir, true)
+            val rounds = ArrayList<List<SuggestionRecord>>()
+            assertEquals(0, fresh.ingest { recs -> rounds.add(recs); true })
+            assertEquals(1, rounds.size)
+            val rec = rounds.first().single()
+            assertEquals("unknown", rec.oc)
+            assertEquals(12uL, rec.sd)
+            assertEquals(1uL, topHeader(fresh, dir).ingestSeq)
+            fresh.shutdown()
+            old.shutdown()
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun crashedSelectionReconcilesMultiRoundIngestValid() {
+        TraceSession.begin()
+        val dir = tempDir("suggestion-stale-multi")
+        try {
+            val old = SuggestionRecordWriter(dir, true)
+            val oldS = "2026-12-20T11:58:00Z"
+            val a = old.write(freshInput(sid = 22u, rk = 0, on = 2, t = 10u)
+                .copy(s = oldS))
+            val b = old.write(freshInput(sid = 22u, rk = 1, on = 2, t = 10u)
+                .copy(s = oldS))
+            assertTrue(a.ok && b.ok)
+            // Simulate crash after selected sd was written but before the
+            // sibling was settled not-chosen: select() settles siblings in the
+            // normal path, so write sd directly through the slot codec.
+            val kid = SuggestionRecordWriter.keyIdBytes(
+                File(dir, SuggestionRecordWriter.KEY_FILE).readBytes())
+            val raf = RandomAccessFile(File(dir, SuggestionRecordWriter.RING_FILE), "rw")
+            try {
+                val idx = ((a.seq - 1uL) % SuggestionRecordWriter.SLOT_COUNT.toULong()).toInt()
+                val slot = ByteArray(SuggestionRecordWriter.SLOT_BYTES)
+                raf.seek(256L + idx * 1024L); raf.readFully(slot)
+                val (st, rec0) = old.decodeSlot(slot, idx, kid)
+                assertEquals(1, st)
+                val sel = rec0!!.copy(sd = 40uL)
+                raf.seek(256L + idx * 1024L)
+                raf.write(old.encodeSlot(SuggestionRecordWriter.renderRecord(sel)))
+            } finally { raf.close() }
+
+            val fresh = SuggestionRecordWriter(dir, true)
+            val rNew = fresh.write(freshInput(sid = 23u))
+            assertTrue(rNew.ok)
+            val r0 = fresh.readSlotForTest(a.seq)!!
+            val r1 = fresh.readSlotForTest(b.seq)!!
+            assertEquals("unknown", r0.oc)
+            assertEquals(40uL, r0.sd)
+            assertEquals("not-chosen", r1.oc)
+            assertNull(r1.sd)
+            assertEquals(40uL, r1.dt)
+            assertEquals(0, fresh.settle(rNew.seq, "dismissed", 5u, null, null))
+            val rounds = ArrayList<List<SuggestionRecord>>()
+            assertEquals(0, fresh.ingest { recs -> rounds.add(recs); true })
+            assertEquals(2, rounds.size)
+            assertEquals(3, rounds.flatten().size)
+            fresh.shutdown()
+            old.shutdown()
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun wallClockJumpDoesNotDistortDurationsAndLockUsesMonotonicTimeout() {
+        TraceSession.begin()
+        val dir = tempDir("suggestion-walljump")
+        try {
+            val w = SuggestionRecordWriter(dir, true)
+            val r1 = w.write(freshInput(sid = 61u), suggestionUs = 1_000_000uL,
+                wallMs = 2_000_000_000_000uL)
+            assertTrue(r1.ok)
+            assertEquals(0, w.select(r1.seq, null, 1_250_000uL))
+            assertEquals(250uL, w.readSlotForTest(r1.seq)!!.sd)
+            // Backward wall jump on the next suggestion; dt is still the
+            // monotonic event difference, never a wall-clock difference.
+            val r2 = w.write(freshInput(sid = 62u), suggestionUs = 3_000_000uL,
+                wallMs = 1_000uL)
+            assertTrue(r2.ok)
+            val prev = w.readSlotForTest(r1.seq)!!
+            assertEquals("unknown", prev.oc)
+            assertEquals(2000uL, prev.dt)
+            assertEquals(250uL, prev.sd)
+            w.shutdown()
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+
+        // Lock timeout wait uses the monotonic clock path and still caps a
+        // contended lock (small injected timeout keeps the test cheap).
+        val ldir = tempDir("suggestion-lock-timeout")
+        try {
+            val w = SuggestionRecordWriter(ldir, true, lockTimeoutMs = 40)
+            val lockRaf = RandomAccessFile(File(ldir, SuggestionRecordWriter.LOCK_FILE), "rw")
+            val held = lockRaf.channel.lock()
+            try {
+                val t0 = System.nanoTime()
+                val r = w.write(freshInput(sid = 63u))
+                val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+                assertFalse("contended lock skips the write", r.ok)
+                assertTrue("waited near the configured timeout: $elapsedMs ms",
+                    elapsedMs >= 20L)
+                assertEquals(1, w.skippedLocked)
+            } finally {
+                held.release()
+                lockRaf.close()
+            }
+        } finally {
+            ldir.deleteRecursively()
+        }
+    }
+
     @Test fun jniFieldExportNameAndProguardKeepAreStable() {
         val method = SuggestionRecord::class.java.methods.firstOrNull {
             it.name == "toIngestFields"
