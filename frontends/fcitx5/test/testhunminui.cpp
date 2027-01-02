@@ -62,16 +62,16 @@ static int (*g_hook_alive)(void) = nullptr;
 // Press a key without asserting acceptance — preedit tests care about the
 // panel, and pass-through keys (space) legitimately return false.
 #ifdef HUNMIN_SUGGESTION_RECORD
-static std::string latest_ring_lay() {
+static bool latest_ring_record(hunmin_suggestion_record *out) {
     const char *state = getenv("XDG_STATE_HOME");
-    if (!state) return "";
+    if (!state) return false;
     const std::string hdir = std::string(state) + "/hunmin";
     uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
-    if (suggestion_key_load(hdir.c_str(), key) != 0) return "";
+    if (suggestion_key_load(hdir.c_str(), key) != 0) return false;
     suggestion_key_id(key, kid);
     suggestion_ring_file rf;
-    if (suggestion_ring_file_open(hdir.c_str(), 0, &rf) != 0) return "";
-    std::string lay;
+    if (suggestion_ring_file_open(hdir.c_str(), 0, &rf) != 0) return false;
+    bool got = false;
     uint64_t best = 0;
     for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
         if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull,
@@ -81,11 +81,17 @@ static std::string latest_ring_lay() {
         if (suggestion_ring_slot_decode_any(slot, i, kid, &rec) == 1 &&
             rec.v1.seq >= best) {
             best = rec.v1.seq;
-            lay = rec.v1.lay;
+            *out = rec.v1;
+            got = true;
         }
     }
     suggestion_ring_file_close(&rf);
-    return lay;
+    return got;
+}
+
+static std::string latest_ring_lay() {
+    hunmin_suggestion_record rec{};
+    return latest_ring_record(&rec) ? std::string(rec.lay) : "";
 }
 #endif
 
@@ -1108,6 +1114,49 @@ void scheduleEvent(Instance *instance) {
             tf->call<ITestFrontend::pushCommitExpectation>(chosen);
             tap(aUuid, Key(FcitxKey_Return));
         }
+
+#ifdef HUNMIN_SUGGESTION_RECORD
+        /* FE23/FE25 implicit teardown: destroying an InputContext with an open
+         * FE25 suggestion round settles it unknown through the shared candidate
+         * frontend free, and commits nothing to any client. */
+        {
+            auto *hunmin = instance->addonManager().addon("hunmin");
+            FCITX_ASSERT(hunmin);
+            RawConfig raw;
+            raw.setValueByPath("HangulLayout", "sin3-p2-basic");
+            raw.setValueByPath("LatinLayout", "us-qwerty");
+            raw.setValueByPath("CommitBehavior", "word");
+            raw.setValueByPath("CandidateEnabled", "True");
+            raw.setValueByPath("CandidateMax", "2");
+            raw.setValueByPath("CandidateMinMarginMilli", "0");
+            raw.setValueByPath("SuggestionRecord", "True");
+            raw.setValueByPath("SuggestionReset", "False");
+            hunmin->setConfig(raw);
+            auto teardownUuid = tf->call<ITestFrontend::createInputContext>("teardownapp");
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(teardownUuid, Key("Control+space"), false));
+            auto *teardownIc = instance->inputContextManager().findByUUID(teardownUuid);
+            FCITX_ASSERT(teardownIc);
+            FCITX_ASSERT(instance->inputMethod(teardownIc) == "hunmin");
+            tap(teardownUuid, Key("k"));
+            tap(teardownUuid, Key("f"));
+            FCITX_ASSERT(teardownIc->inputPanel().candidateList())
+                << "FE24 candidate list did not open";
+            hunmin_suggestion_record pending{};
+            FCITX_ASSERT(latest_ring_record(&pending))
+                << "open FE25 round was not written to the suggestion ring";
+            FCITX_ASSERT(std::string(pending.oc) == "pending")
+                << "open round outcome: " << pending.oc;
+            const uint64_t seq = pending.seq;
+            /* No commit expectation is queued: testfrontend fails the run if
+             * teardown commits the composing word. */
+            tf->call<ITestFrontend::destroyInputContext>(teardownUuid);
+            hunmin_suggestion_record settled{};
+            FCITX_ASSERT(latest_ring_record(&settled));
+            FCITX_ASSERT(settled.seq == seq) << "teardown wrote a different round";
+            FCITX_ASSERT(std::string(settled.oc) == "unknown")
+                << "teardown did not settle the open round unknown: " << settled.oc;
+        }
+#endif
 
         instance->deactivate();
     });
