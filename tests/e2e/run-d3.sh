@@ -1711,13 +1711,25 @@ run_candidate_case() { # $1=layout $2=keys $3=expectation text or empty
             fail=1
             return
         fi
-        kill -TERM "$hpid" 2>/dev/null
-        wait "$hpid" 2>/dev/null
         # GTK client: the buffer is the observable; fold the handwritten
-        # expectation into the same shape (fold_stream_to_text).
+        # expectation into the same shape (fold_stream_to_text). Snapshot the
+        # case result BEFORE the FE23 cleanup keys below append more TEXT lines.
         actual=$(grep -E '^TEXT:' "$STAGE/commits.log" | tail -1 || true)
         if [ -z "$actual" ]; then actual="TEXT:"; fi
-        if ! grep -q "^IMCTX:$IMCTX_EXPECT" "$STAGE/commits.log" 2>/dev/null; then
+        imctx_ok=1
+        grep -q "^IMCTX:$IMCTX_EXPECT" "$STAGE/commits.log" 2>/dev/null || imctx_ok=0
+        # FE23 (#518): IBus runs one global engine across clients, so killing
+        # this GTK harness leaves the engine's composing word and open Hanja
+        # window parked; the next case's focus_in republishes them into a fresh
+        # client (measured: kfs{F9} then kfs{F9}{Return} produced TEXT:간간).
+        # Close the window and end the word through the real key path so the
+        # shared engine starts the next case empty. The harness is killed after
+        # this, so the cleanup commit never enters the asserted snapshot.
+        inject_keys '{Escape} ' >/dev/null 2>&1 || true
+        sleep 0.3
+        kill -TERM "$hpid" 2>/dev/null
+        wait "$hpid" 2>/dev/null
+        if [ "$imctx_ok" -eq 0 ]; then
             echo "FAIL [candidate/$layout/$keys]: $IMMODULE_NAME's GTK IM module is not selected"
             fail=1
             return
