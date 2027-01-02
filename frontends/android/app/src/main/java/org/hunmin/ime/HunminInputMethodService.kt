@@ -276,6 +276,10 @@ class HunminInputMethodService : InputMethodService() {
         var hangulMode: Boolean = true
         var voiceFieldId: Int = 0
         var closed: Boolean = false
+
+        /** Bounded host-text fingerprint captured when this session is parked;
+         *  used by the FE23 same-document continuity gate on restore. */
+        var hostFingerprint: FieldTextFingerprint? = null
     }
 
     private val editorSessions = EditorSessionStore<EditorSession>()
@@ -1370,6 +1374,22 @@ class HunminInputMethodService : InputMethodService() {
                 error("restarting with an active editor must keep it")
             }
         } else {
+            // FE23 identity amendment: a reused field id can belong to a
+            // different document (one chat/note/WebView layout reused for many
+            // documents). If the parked session's host text does not match the
+            // new connection, close it instead of restoring its composition
+            // into the new document. Missing fingerprints stay unknown and keep
+            // the prior key-based restore behaviour.
+            editorSessions.peekRetained(key)?.let { parked ->
+                val currentTail = EditorFieldContinuity.tail(
+                    currentInputConnection?.getTextBeforeCursor(
+                        FieldTextFingerprint.TAIL_CHARS, 0,
+                    ),
+                )
+                if (EditorFieldContinuity.sameDocument(parked.hostFingerprint, currentTail) == false) {
+                    editorSessions.discardRetained(key)?.let { closeSessions(listOf(it)) }
+                }
+            }
             // Park the active session's live candidate state before the store
             // switches away, and stop its deferred mixed worker from posting
             // into whichever editor becomes active next.
@@ -1386,6 +1406,9 @@ class HunminInputMethodService : InputMethodService() {
         val session = decision.session
         when (decision.action) {
             StartInputAction.KEEP_ACTIVE -> {
+                // A changed EditorInfo tuple on restart can retire a stale
+                // parked alias under the new key; close it exactly once.
+                closeSessions(decision.retired)
                 // Same-editor AOSP restart: preserve layer/snapshot/candidate
                 // state; only the editor hint/secure classification refreshes.
                 val wasSecure = session.secure
@@ -1437,6 +1460,9 @@ class HunminInputMethodService : InputMethodService() {
         // would commit the composing region and duplicate it on return, so it
         // is deliberately not called while the session is retained.
         active.candidate = candidateLifecycle.snapshotEditor()
+        active.hostFingerprint = EditorFieldContinuity.fingerprint(
+            currentInputConnection?.getTextBeforeCursor(FieldTextFingerprint.TAIL_CHARS, 0),
+        )
         active.touchEngine?.parkMixedWork()
         detachSuggestionLayer()
         closeSessions(editorSessions.finishInput())

@@ -110,4 +110,44 @@ class EditorSessionStoreTest {
         assertEquals(a, key(pkg = "app", field = 1, inputType = 1, imeOptions = 0))
         assertEquals(EditorKey.of(null, 0, 0, 0), EditorKey.of("", 0, 0, 0))
     }
+
+    @Test
+    fun peekRetainedReturnsTheParkedSessionWithoutRemovingIt() {
+        val store = EditorSessionStore<Payload>()
+        val a = store.startInput(key()) { Payload("A") }.session
+        store.finishInput()
+        assertSame(a, store.peekRetained(key()))
+        assertEquals(1, store.retainedCount)
+    }
+
+    @Test
+    fun discardRetainedRemovesAndReturnsTheSessionForClosing() {
+        val store = EditorSessionStore<Payload>()
+        val a = store.startInput(key()) { Payload("A") }.session
+        store.finishInput()
+        assertSame(a, store.discardRetained(key()))
+        assertEquals(0, store.retainedCount)
+        // A second discard is a no-op, not a second close.
+        assertEquals(null, store.discardRetained(key()))
+    }
+
+    @Test
+    fun restartWithChangedKeyKeepsTheLiveSessionAndDropsTheStaleParkedAlias() {
+        val store = EditorSessionStore<Payload>()
+        // An earlier editor that used inputType=2 was parked under that key.
+        val stale = store.startInput(key(inputType = 2)) { Payload("stale") }.session
+        store.finishInput()
+        // The live editor currently runs under inputType=1.
+        val live = store.startInput(key(inputType = 1)) { Payload("live") }.session
+        // AOSP restarts the SAME live editor with a changed tuple (e.g. password
+        // visibility toggle) that collides with the old parked key.
+        val restart = store.startInput(key(inputType = 2), restarting = true) {
+            error("restart must keep the live session")
+        }
+        assertEquals(StartInputAction.KEEP_ACTIVE, restart.action)
+        assertSame(live, restart.session)
+        assertEquals(listOf(stale), restart.retired)
+        // The stale alias is removed; the live session is re-keyed, not parked.
+        assertEquals(0, store.retainedCount)
+    }
 }

@@ -69,6 +69,12 @@ internal class EditorSessionStore<S>(
     val retainedCount: Int get() = retained.size
     fun retainedKeys(): List<EditorKey> = retained.keys.toList()
 
+    /** Read a parked session without removing it (FE23 identity gate). */
+    fun peekRetained(key: EditorKey): S? = retained[key]
+
+    /** Remove and return a parked session the caller must close exactly once. */
+    fun discardRetained(key: EditorKey): S? = retained.remove(key)
+
     fun startInput(
         key: EditorKey,
         restarting: Boolean = false,
@@ -76,6 +82,16 @@ internal class EditorSessionStore<S>(
     ): StartInputDecision<S> {
         val retired = ArrayList<S>()
         if (restarting && active != null) {
+            // AOSP restarts the same live editor, sometimes with a changed
+            // EditorInfo tuple (e.g. a password visibility toggle changes
+            // inputType). Keep the live session and adopt the new key, but if a
+            // parked session already exists under that key it is a stale alias
+            // for a different editor: retire it instead of leaving two sessions
+            // reachable through one key (the next finishInput would otherwise
+            // overwrite and leak the displaced session).
+            if (activeKey != key) {
+                retained.remove(key)?.let { retired.add(it) }
+            }
             activeKey = key
             return StartInputDecision(StartInputAction.KEEP_ACTIVE, active!!, retired)
         }
