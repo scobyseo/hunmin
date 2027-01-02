@@ -987,6 +987,34 @@ TEST_F(IbusUiTest, ResetDeliversTheWordAndKeepsTheMode) {
     EXPECT_EQ(captured_.preedits.back().text, "k") << "reset returned the mode to Hangul";
 }
 
+/* FE23 explicit teardown: IBus calls disable() when the IM is deactivated. The
+ * in-flight word is committed to the outgoing client and the shared state is
+ * reset so the next client starts clean and no candidate window leaks. */
+TEST_F(IbusUiTest, DisableFlushesTheWordAndResets) {
+    ASSERT_NE(nullptr, IBUS_ENGINE_GET_CLASS(engine_)->disable);
+    Type("rk");
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "가");
+    captured_.commits.clear();
+    captured_.preedits.clear();
+    captured_.tables.clear();
+
+    IBUS_ENGINE_GET_CLASS(engine_)->disable(engine_);
+    Settle();
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_EQ(captured_.commits.back(), "가");
+    EXPECT_EQ(captured_.commits.size(), 1u);
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "");
+    for (const auto &t : captured_.tables)
+        EXPECT_FALSE(t.visible) << "candidate table leaked across disable";
+
+    /* The next client starts from an empty composition. */
+    Type("rk");
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "가");
+}
+
 /* The mouse half of candidate selection: fcitx5's D2 selects through
  * list->candidate(i).select(ic); the IBus panel reports a click through the
  * candidate_clicked vfunc. The chosen text is committed, the source syllable

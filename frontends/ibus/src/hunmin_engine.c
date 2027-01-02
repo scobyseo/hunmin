@@ -450,12 +450,22 @@ static void hunmin_focus_in(IBusEngine *engine) {
     publish_mode(self);
 }
 
-static void hunmin_focus_out(IBusEngine *engine) {
+/* Explicit flush+reset boundary shared by focus_out, reset and disable: the
+ * in-flight word is delivered to the outgoing client and the layer, snapshots,
+ * candidate and context state are cleared. The secure bypass only re-syncs the
+ * suggestion hook; a secure field was already reset silently on entry. */
+static void hunmin_flush_reset(IBusEngine *engine) {
     HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
+    if (!self) return;
     const gboolean secure = hunmin_editor_hint_should_bypass_engine(self->editor_hint) ? TRUE : FALSE;
     if (!secure) { HUNMIN_SUGGESTION_HOOK_SECURE(0); HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(hunmin_suggestion_frontend_enabled()); }
     else HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(0);
     if (self->state == NULL) return;
+    hunmin_state_flush(self->state);
+    hunmin_state_reset(self->state);
+}
+
+static void hunmin_focus_out(IBusEngine *engine) {
     /* FE23 identity amendment (2027-01-01): without a per-client identity on the
      * IBus 1.5.26 global engine, retaining the layer across focus would restore
      * one client's composition into another (the D3 candidate lane measured
@@ -463,20 +473,20 @@ static void hunmin_focus_out(IBusEngine *engine) {
      * client and clear the layer, snapshots, candidate and context state -- the
      * safe flush+reset boundary. Same-editor retention is possible only once the
      * platform supplies an input-context identity. */
-    hunmin_state_flush(self->state);
-    hunmin_state_reset(self->state);
+    hunmin_flush_reset(engine);
 }
 
 static void hunmin_reset(IBusEngine *engine) {
-    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
-    if (!self) return;
-    const gboolean secure = hunmin_editor_hint_should_bypass_engine(self->editor_hint) ? TRUE : FALSE;
-    if (!secure) { HUNMIN_SUGGESTION_HOOK_SECURE(0); HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(hunmin_suggestion_frontend_enabled()); }
-    else HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(0);
-    if (self->state == NULL) return;
     /* Explicit reset remains the flush+reset boundary. */
-    hunmin_state_flush(self->state);
-    hunmin_state_reset(self->state);
+    hunmin_flush_reset(engine);
+}
+
+/* IM deactivation / engine disable (2026-12-27): once the host disables this
+ * engine, its shared state must not leak the in-flight word, candidate list or
+ * open FE25 round into the next client, so disable uses the same explicit
+ * flush+reset boundary as reset. */
+static void hunmin_disable(IBusEngine *engine) {
+    hunmin_flush_reset(engine);
 }
 
 static void hunmin_page_up(IBusEngine *engine) {
@@ -556,6 +566,7 @@ static void hunmin_ibus_engine_class_init(HunminIbusEngineClass *klass) {
     engine_class->set_surrounding_text = hunmin_set_surrounding_text;
     engine_class->focus_in = hunmin_focus_in;
     engine_class->focus_out = hunmin_focus_out;
+    engine_class->disable = hunmin_disable;
     engine_class->reset = hunmin_reset;
     engine_class->page_up = hunmin_page_up;
     engine_class->page_down = hunmin_page_down;

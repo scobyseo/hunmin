@@ -168,20 +168,22 @@ duplicating the table logic in adapters.
 
 ### IBus (`hunmin_state`, `hunmin_engine`)
 
-- `hunmin_state_focus_out()` saves the legacy suggest snapshot and emits only
-  empty preedit and closed candidates; the layer, snapshot stack,
-  conversion/candidate state, context ring and pending round stay in the
-  per-engine `hunmin_state`.
-- `hunmin_state_focus_in()` restores (or cancels) the legacy snapshot,
-  republishes the preserved preedit and reopens the candidate view state.
-- `hunmin_focus_out`/`hunmin_focus_in` call those functions instead of
-  flush/reset. `hunmin_reset` is now a distinct explicit vfunc that still calls
-  `hunmin_state_flush()` then `hunmin_state_reset()`; secure content-type entry
-  continues to reset silently.
-- Tests updated/added in `frontends/ibus/test/test_state.cpp` (composition,
-  snapshot pop, candidate/context retention, isolation of a second state) and
-  `test_engine_ui.cpp` (no commit on focus_out, mode/preedit/candidate
-  republish on focus_in, next key/selection continues).
+- `hunmin_focus_out` flushes the in-flight word to the outgoing client and resets
+  layer/snapshots/candidate/context (`hunmin_state_flush()` then
+  `hunmin_state_reset()`); `hunmin_focus_in` resets any orphaned state without
+  committing it to the new client and republishes only the mode label. This is the
+  safe boundary because the global engine shares one `hunmin_state` across clients
+  and the IBus 1.5.26 floor has no client identity on `focus_in` (the D3 candidate
+  lane measured `kfs{F9}{Return}` as `TEXT:간간` under park/restore).
+- `hunmin_reset` and `hunmin_disable` (IM deactivation) share the same
+  flush+reset helper as `focus_out`; secure content-type entry continues to reset
+  silently without committing.
+- `hunmin_ibus_engine_dispose` frees the engine state; the shared candidate
+  frontend settles any open FE25 round as `unknown` before freeing, and only the
+  last live engine shuts down the process suggestion hook.
+- Tests updated/added in `frontends/ibus/test/test_state.cpp` and
+  `test_engine_ui.cpp` (reset/disable flush+reset, focus_out/focus_in boundary,
+  candidate/round isolation, dispose settlement).
 
 ## Files changed
 
